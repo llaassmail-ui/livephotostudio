@@ -29,6 +29,17 @@ struct ZLPhotoPickerWrapper: UIViewControllerRepresentable {
             DispatchQueue.main.async { self.parent.onResult(result) }
         }
 
+        /// The paired-video helpers work with a non-optional URL (a Live Photo has one),
+        /// while `finish` takes `URL?` so cancellation can be reported as `.success(nil)`.
+        /// Bridging here keeps every call site explicit instead of relying on optional
+        /// promotion, which the Swift compiler rejects in generic `Result` parameters.
+        func finishURL(_ outcome: Result<URL, Error>) {
+            switch outcome {
+            case .success(let url): finish(.success(url))
+            case .failure(let error): finish(.failure(error))
+            }
+        }
+
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             guard let result = results.first, let provider = results.first?.itemProvider else {
                 finish(.success(nil)); return
@@ -86,13 +97,7 @@ struct ZLPhotoPickerWrapper: UIViewControllerRepresentable {
                         if provider.canLoadObject(ofClass: PHLivePhoto.self) {
                             self.loadLivePhotoObject(from: provider, fallbackError: outcome)
                         } else {
-                            // finish() reports Result<URL?, Error>; the inner helper works with
-                            // Result<URL, Error>, so bridge explicitly instead of relying on
-                            // implicit optional promotion (which the compiler rejects).
-                            switch outcome {
-                            case .success(let url): self.finish(.success(url))
-                            case .failure(let error): self.finish(.failure(error))
-                            }
+                            self.finishURL(outcome)
                         }
                     }
                 }
@@ -134,7 +139,7 @@ struct ZLPhotoPickerWrapper: UIViewControllerRepresentable {
                 // Split into separate statements: one combined guard made the type checker
                 // give up ("unable to type-check this expression in reasonable time").
                 guard let photo = object as? PHLivePhoto else {
-                    if let error { self.finish(.failure(error)) } else { self.finish(fallbackError) }
+                    if let error { self.finish(.failure(error)) } else { self.finishURL(fallbackError) }
                     return
                 }
                 let resources: [PHAssetResource] = PHAssetResource.assetResources(for: photo)
@@ -142,7 +147,7 @@ struct ZLPhotoPickerWrapper: UIViewControllerRepresentable {
                     item.type == .pairedVideo || item.type == .fullSizePairedVideo
                 })
                 guard let resource = paired else {
-                    if let error { self.finish(.failure(error)) } else { self.finish(fallbackError) }
+                    if let error { self.finish(.failure(error)) } else { self.finishURL(fallbackError) }
                     return
                 }
                 let target = FileManager.default.temporaryDirectory
