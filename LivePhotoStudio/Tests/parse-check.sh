@@ -15,7 +15,7 @@ cd "$ROOT" || exit 1
 
 fail=0
 for f in MediaTiming.swift GIFTiming.swift OverlayLayout.swift \
-         TimingBounds.swift ComposedVideoPolicy.swift LivePhotoSaveOutcome.swift OrbitMath.swift ClipDefaults.swift TextRasterizer.swift OverlayGeometry.swift OverlayTextMetrics.swift LivePhotoComposer.swift LivePhotoMetadataBuilder.swift \
+         TimingBounds.swift ComposedVideoPolicy.swift LivePhotoSaveOutcome.swift LivePhotoSaveReport.swift OrbitMath.swift ClipDefaults.swift TextRasterizer.swift OverlayGeometry.swift OverlayTextMetrics.swift LivePhotoComposer.swift LivePhotoMetadataBuilder.swift \
          ContentView.swift LivePhotoEditorView.swift VideoToLiveView.swift \
          ZLPhotoPickerWrapper.swift LivePhotoStudioApp.swift \
          TimelineTrimView.swift LivePreviewController.swift AnimatedGIFPreview.swift; do

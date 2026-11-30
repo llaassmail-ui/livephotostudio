@@ -25,7 +25,7 @@ final class LivePhotoMetadataBuilder {
     /// stillImageTime is in the already composed video's OUTPUT timeline. Source is never deleted.
     /// Completion is delivered once on main; paired temporary resources are removed on every exit.
     static func buildAndSaveLivePhoto(image: UIImage, videoURL: URL, stillImageTime: Double = 0,
-                                      completion: @escaping (Result<LivePhotoSaveOutcome, Error>) -> Void) {
+                                      completion: @escaping (Result<LivePhotoSaveReport, Error>) -> Void) {
         let identifier = UUID().uuidString
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("livephoto_\(identifier)", isDirectory: true)
         Task.detached(priority: .userInitiated) {
@@ -53,8 +53,12 @@ final class LivePhotoMetadataBuilder {
                 }
                 try? FileManager.default.removeItem(at: directory)
                 // Verify what Photos actually stored instead of always claiming success.
-                let outcome = Self.inspect(createdIdentifier, canReadLibrary: canReadLibrary)
-                DispatchQueue.main.async { completion(.success(outcome)) }
+                // The report carries measured durations so the user sees numbers, not guesses.
+                let composed = (try? await AVURLAsset(url: videoURL).load(.duration).seconds)
+                let marker = ComposedVideoPolicy.coverTime(stillImageTime, duration: composed ?? 0)
+                let report = await Self.inspect(createdIdentifier, canReadLibrary: canReadLibrary,
+                                                composedSeconds: composed, markerSeconds: marker)
+                DispatchQueue.main.async { completion(.success(report)) }
             } catch {
                 try? FileManager.default.removeItem(at: directory)
                 DispatchQueue.main.async { completion(.failure(error)) }
@@ -64,14 +68,35 @@ final class LivePhotoMetadataBuilder {
 
     /// Reads back the created asset so the app can report what Photos actually stored.
     /// Without read access the asset cannot be inspected, and the result stays honest.
-    private static func inspect(_ identifier: String?, canReadLibrary: Bool) -> LivePhotoSaveOutcome {
-        guard canReadLibrary else { return .savedUnverified }
+    private static func inspect(_ identifier: String?, canReadLibrary: Bool,
+                                composedSeconds: Double?, markerSeconds: Double?) async -> LivePhotoSaveReport {
+        guard canReadLibrary else {
+            return LivePhotoSaveReport(outcome: .savedUnverified,
+                                       composedSeconds: composedSeconds, markerSeconds: markerSeconds)
+        }
         guard let identifier,
               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject else {
-            return .savedButNotFound
+            return LivePhotoSaveReport(outcome: .savedButNotFound,
+                                       composedSeconds: composedSeconds, markerSeconds: markerSeconds)
         }
-        return .classify(canReadLibrary: true, found: true,
-                         isLivePhoto: asset.mediaSubtypes.contains(.photoLive))
+        let outcome = LivePhotoSaveOutcome.classify(canReadLibrary: true, found: true,
+                                                    isLivePhoto: asset.mediaSubtypes.contains(.photoLive))
+        let stored = outcome == .confirmedLivePhoto ? await storedVideoSeconds(of: asset) : nil
+        return LivePhotoSaveReport(outcome: outcome, composedSeconds: composedSeconds,
+                                   storedSeconds: stored, markerSeconds: markerSeconds)
+    }
+
+    /// Duration of the paired video as Photos stored it. Reading it back is the only way to
+    /// tell a real long Live Photo from one the system trimmed.
+    private static func storedVideoSeconds(of asset: PHAsset) async -> Double? {
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Double?, Never>) in
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+                let seconds = avAsset?.duration.seconds
+                continuation.resume(returning: (seconds?.isFinite ?? false) ? seconds : nil)
+            }
+        }
     }
 
     private static func writeImage(_ image: UIImage, to url: URL, identifier: String) throws {

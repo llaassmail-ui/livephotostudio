@@ -82,7 +82,7 @@ struct StudioEditorView: View {
             VStack(spacing: 18) {
                 if loading { ProgressView("读取媒体…") }
                 canvas
-                Text(preview ? "合成预览：与导出完全相同的画面和时间轴" : "点画面上的 ▶ 播放；改倍速/静音立即生效。拖动缩略帧可换起点，拖动播放指针看对应画面。")
+                Text(preview ? "合成预览：与导出完全相同的画面和时间轴" : "点画面上的 ▶ 播放；拖动缩略帧换起点，拖动播放指针看画面对应帧。导出的实况照片在相册中需长按才播放动画。")
                     .font(.caption).foregroundStyle(.secondary)
                 if let id = selected, let layer = layers.first(where: { $0.id == id }) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -99,10 +99,47 @@ struct StudioEditorView: View {
                             Spacer()
                             Button("取消选择") { selected = nil }.buttonStyle(.bordered)
                         }
+                        HStack(spacing: 8) {
+                            Button { moveLayer(id: id, up: true) } label: {
+                                Image(systemName: "arrow.up.square")
+                            }.buttonStyle(.bordered)
+                            Button { moveLayer(id: id, up: false) } label: {
+                                Image(systemName: "arrow.down.square")
+                            }.buttonStyle(.bordered)
+                            Button { duplicateLayer(id: id) } label: {
+                                Image(systemName: "plus.square.on.square")
+                            }.buttonStyle(.bordered)
+                            Spacer()
+                        }
                         // Dragging on a small canvas is fiddly, so every property also has a
                         // precise control. This is the dependable path on a phone.
                         Text("微调").font(.caption2).foregroundStyle(.secondary)
                         layerSliders(id: id)
+                        if textFont(of: id) != nil {
+                            Divider()
+                            Text("文字样式").font(.caption2).foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                ForEach(presetColors.indices, id: \.self) { index in
+                                    Circle()
+                                        .fill(Color(uiColor: presetColors[index]))
+                                        .frame(width: 26, height: 26)
+                                        .overlay(Circle().stroke(Color.primary.opacity(0.35), lineWidth: 1))
+                                        .onTapGesture { setTextColor(presetColors[index], id: id) }
+                                }
+                                Spacer()
+                            }
+                            if let fontSize = textFont(of: id)?.pointSize {
+                                Slider(value: Binding(
+                                    get: { Double(fontSize) },
+                                    set: { setTextFontSize(CGFloat($0), id: id) }
+                                ), in: 8...max(14, Double(renderSize.width) * 0.15)) { Text("字号") }
+                                .font(.caption)
+                            }
+                            Toggle("加粗", isOn: Binding(
+                                get: { textIsBold(of: id) },
+                                set: { _ in toggleBold(id: id) }
+                            )).font(.caption)
+                        }
                     }
                     .padding(10)
                     .background(Color.secondary.opacity(0.10))
@@ -121,6 +158,13 @@ struct StudioEditorView: View {
                         Label("图片/GIF", systemImage: "photo")
                     }
                     Button { fileImporter = true } label: { Label("文件", systemImage: "folder") }
+                    if layers.isEmpty == false {
+                        Button(role: .destructive) {
+                            layers.removeAll()
+                            selected = nil
+                            invalidate()
+                        } label: { Label("清空", systemImage: "trash") }
+                    }
                 }.buttonStyle(.bordered)
                 timingControls
                 HStack {
@@ -420,6 +464,69 @@ struct StudioEditorView: View {
         }
     }
 
+    private var presetColors: [UIColor] {
+        [.white, .black, .yellow, .systemRed, .systemBlue, .systemGreen, .systemPink]
+    }
+
+    private func textFont(of id: UUID) -> UIFont? {
+        guard let layer = layers.first(where: { $0.id == id }),
+              case .text(_, let font, _) = layer.content else { return nil }
+        return font
+    }
+
+    private func textIsBold(of id: UUID) -> Bool {
+        textFont(of: id)?.fontDescriptor.symbolicTraits.contains(.traitBold) ?? false
+    }
+
+    private func setTextColor(_ color: UIColor, id: UUID) {
+        guard let index = layers.firstIndex(where: { $0.id == id }),
+              case .text(let text, let font, _) = layers[index].content else { return }
+        layers[index].content = .text(text, font: font, color: color)
+        invalidate()
+    }
+
+    private func setTextFontSize(_ points: CGFloat, id: UUID) {
+        guard let index = layers.firstIndex(where: { $0.id == id }),
+              case .text(let text, let font, let color) = layers[index].content else { return }
+        let clamped = max(6, min(400, points))
+        layers[index].content = .text(text, font: font.withSize(clamped), color: color)
+        invalidate()
+    }
+
+    private func toggleBold(id: UUID) {
+        guard let index = layers.firstIndex(where: { $0.id == id }),
+              case .text(let text, let font, let color) = layers[index].content else { return }
+        let wasBold = font.fontDescriptor.symbolicTraits.contains(.traitBold)
+        let replacement = UIFont.systemFont(ofSize: font.pointSize, weight: wasBold ? .regular : .bold)
+        layers[index].content = .text(text, font: replacement, color: color)
+        invalidate()
+    }
+
+    /// Reorders in the layer array, which is also the stacking order in the export.
+    private func moveLayer(id: UUID, up: Bool) {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return }
+        let target = up ? index + 1 : index - 1
+        guard layers.indices.contains(target) else { return }
+        layers.swapAt(index, target)
+        invalidate()
+    }
+
+    private func duplicateLayer(id: UUID) {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return }
+        let source = layers[index]
+        let copy = StudioLayer(content: source.content,
+                               center: CGPoint(x: min(1, source.center.x + 0.04),
+                                               y: min(1, source.center.y + 0.04)),
+                               size: source.size,
+                               rotation: source.rotation,
+                               arcSpan: source.arcSpan,
+                               orbitRadius: source.orbitRadius,
+                               orbitTurns: source.orbitTurns)
+        layers.append(copy)
+        selected = copy.id
+        invalidate()
+    }
+
     /// Resizes proportionally so a layer never becomes degenerate.
     private func resizeLayer(_ binding: Binding<StudioLayer>, width newWidth: Double) {
         var size = binding.wrappedValue.size
@@ -500,7 +607,7 @@ struct StudioEditorView: View {
             Task { @MainActor in
                 busy = false
                 switch result {
-                case .success(let outcome): message = outcome.message
+                case .success(let report): message = report.message
                 case .failure(let error): message = "保存失败：\(error.localizedDescription)\n若未授予权限，请到系统设置 → 隐私与安全性 → 照片中允许本 App 添加照片。"
                 }
             }
