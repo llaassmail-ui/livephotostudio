@@ -1,0 +1,141 @@
+import Foundation
+import AVFoundation
+import UIKit
+import ImageIO
+
+/// Top-left normalized coordinates; positive rotation is clockwise. Font sizes are output pixels.
+struct OverlayLayerItem {
+    enum Content { case text(String, font: UIFont, color: UIColor), image(UIImage), gif(Data) }
+    let content: Content
+    let normalizedCenter: CGPoint
+    let normalizedSize: CGSize
+    let rotation: CGFloat
+}
+
+final class LivePhotoComposer {
+    enum MediaError: LocalizedError {
+        case invalid(String)
+        var errorDescription: String? { if case .invalid(let message) = self { return message }; return nil }
+    }
+    /// timeRange is SOURCE time; stillImageTime is OUTPUT time after trim/speed.
+    /// Completion is on main. Caller owns successful temporary MOV; failures remove it.
+    static func compose(videoURL: URL, timeRange: CMTimeRange? = nil, stillImageTime: Double = 0,
+                        muteAudio: Bool = false, playbackSpeed: Float = 1, overlays: [OverlayLayerItem],
+                        completion: @escaping (Result<(image: UIImage, videoURL: URL, coverTime: Double), Error>) -> Void) {
+        Task.detached(priority: .userInitiated) {
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent("composed_\(UUID().uuidString).mov")
+            do {
+                guard [Float(0.5), 1, 1.5, 2].contains(playbackSpeed), stillImageTime.isFinite else { throw MediaError.invalid("无效倍速或封面时间") }
+                let asset = AVURLAsset(url: videoURL)
+                guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw MediaError.invalid("无视频轨道") }
+                let duration = try await asset.load(.duration)
+                let available = CMTimeRangeGetIntersection(try await source.load(.timeRange), CMTimeRange(start: .zero, duration: duration))
+                let requested = timeRange ?? available
+                guard requested.start.seconds.isFinite, requested.duration.seconds.isFinite, requested.start.seconds >= 0, requested.duration.seconds > 0 else { throw MediaError.invalid("无效裁剪区间") }
+                let timing = try MediaTiming(sourceDuration: available.duration.seconds,
+                                             start: requested.start.seconds - available.start.seconds,
+                                             duration: requested.duration.seconds, speed: Double(playbackSpeed))
+                let selected = requested
+                let outputDuration = CMTime(seconds: timing.outputDuration, preferredTimescale: 60000)
+                let composition = AVMutableComposition()
+                guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw MediaError.invalid("无法创建视频轨道") }
+                try video.insertTimeRange(selected, of: source, at: .zero)
+                if !muteAudio {
+                    for track in try await asset.loadTracks(withMediaType: .audio) {
+                        let range = CMTimeRangeGetIntersection(selected, try await track.load(.timeRange))
+                        if range.duration.seconds > 0 {
+                            guard let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw MediaError.invalid("无法创建音频轨道") }
+                            try audio.insertTimeRange(range, of: track, at: CMTimeSubtract(range.start, selected.start))
+                        }
+                    }
+                }
+                // Scale all tracks together, including late audio start offsets.
+                composition.scaleTimeRange(CMTimeRange(start: .zero, duration: selected.duration), toDuration: outputDuration)
+                let natural = try await source.load(.naturalSize)
+                let preferred = try await source.load(.preferredTransform)
+                let bounds = CGRect(origin: .zero, size: natural).applying(preferred)
+                let size = CGSize(width: ceil(abs(bounds.width) / 2) * 2, height: ceil(abs(bounds.height) / 2) * 2)
+                guard size.width > 0, size.height > 0 else { throw MediaError.invalid("无效视频尺寸") }
+                let parent = CALayer(); parent.frame = CGRect(origin: .zero, size: size)
+                let picture = CALayer(); picture.frame = parent.bounds; parent.addSublayer(picture)
+                for item in overlays { parent.addSublayer(try buildLayer(item, canvas: size)) }
+                let instruction = AVMutableVideoCompositionInstruction()
+                instruction.timeRange = CMTimeRange(start: .zero, duration: outputDuration)
+                let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: video)
+                layerInstruction.setTransform(preferred.concatenating(CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY)), at: .zero)
+                instruction.layerInstructions = [layerInstruction]
+                let rendered = AVMutableVideoComposition()
+                rendered.renderSize = size; rendered.frameDuration = CMTime(value: 1, timescale: 30)
+                rendered.instructions = [instruction]
+                rendered.animationTool = AVVideoCompositionCoreAnimationTool(postProcessingAsVideoLayer: picture, in: parent)
+                guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else { throw MediaError.invalid("无法创建导出会话") }
+                exporter.outputURL = output; exporter.outputFileType = .mov; exporter.videoComposition = rendered
+                exporter.audioTimePitchAlgorithm = .timeDomain
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in exporter.exportAsynchronously { c.resume() } }
+                guard exporter.status == .completed else { throw exporter.error ?? MediaError.invalid("导出失败或取消") }
+                let finalAsset = AVURLAsset(url: output)
+                let actualDuration = try await finalAsset.load(.duration)
+                // Clamp against the REAL encoded duration so the extracted frame and the
+                // metadata marker written later refer to exactly the same instant.
+                // A cover outside the encoded range would otherwise silently drift.
+                let cover = ComposedVideoPolicy.coverTime(stillImageTime, duration: actualDuration.seconds)
+                let generator = AVAssetImageGenerator(asset: finalAsset)
+                generator.appliesPreferredTrackTransform = true
+                generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
+                generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
+                let frame = try await generator.image(at: CMTime(seconds: cover, preferredTimescale: 60000))
+                let image = UIImage(cgImage: frame.image)
+                DispatchQueue.main.async { completion(.success((image, output, cover))) }
+            } catch {
+                try? FileManager.default.removeItem(at: output)
+                DispatchQueue.main.async { completion(.failure(error)) }
+            }
+        }
+    }
+
+    private static func buildLayer(_ item: OverlayLayerItem, canvas: CGSize) throws -> CALayer {
+        guard [item.normalizedCenter.x, item.normalizedCenter.y, item.normalizedSize.width, item.normalizedSize.height, item.rotation].allSatisfy({ $0.isFinite }), item.normalizedSize.width > 0, item.normalizedSize.height > 0 else { throw MediaError.invalid("无效叠层坐标") }
+        let layer = CALayer()
+        layer.bounds = OverlayGeometry.layerBounds(size: item.normalizedSize, canvas: canvas)
+        layer.position = OverlayGeometry.layerPosition(center: item.normalizedCenter, canvas: canvas)
+        layer.setAffineTransform(CGAffineTransform(rotationAngle: OverlayGeometry.layerRotation(uiRotation: item.rotation)))
+        layer.contentsGravity = .resizeAspect
+        switch item.content {
+        case .text(let string, let font, let color):
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1
+            layer.contents = UIGraphicsImageRenderer(size: layer.bounds.size, format: format).image { _ in
+                let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center
+                (string as NSString).draw(in: layer.bounds, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+            }.cgImage
+        case .image(let image):
+            guard image.size.width > 0, image.size.height > 0 else { throw MediaError.invalid("无效贴纸") }
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1
+            layer.contents = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: image.size)) }.cgImage
+        case .gif(let data):
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { throw MediaError.invalid("GIF 无法解码") }
+            var frames: [CGImage] = []; var delays: [Double] = []
+            for index in 0..<CGImageSourceGetCount(source) {
+                guard let frame = CGImageSourceCreateImageAtIndex(source, index, nil) else { throw MediaError.invalid("GIF 帧损坏") }
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
+                let gif = properties?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
+                let raw = (gif?[kCGImagePropertyGIFUnclampedDelayTime as String] as? NSNumber)?.doubleValue
+                    ?? (gif?[kCGImagePropertyGIFDelayTime as String] as? NSNumber)?.doubleValue
+                    ?? GIFTiming.fallbackDelay
+                frames.append(frame); delays.append(raw)
+            }
+            // Timing math lives in GIFTiming so it can be unit-tested off-device. It also
+            // repairs invalid delays and guarantees strictly increasing key times.
+            let delays2 = GIFTiming.sanitizedDelays(delays)
+            let duration = delays2.reduce(0, +)
+            let times = try GIFTiming.keyTimes(delays: delays2)
+            let animation = CAKeyframeAnimation(keyPath: "contents")
+            animation.values = frames + [frames[frames.count - 1]]
+            animation.keyTimes = times.map { NSNumber(value: $0) }
+            animation.calculationMode = .discrete; animation.duration = duration
+            animation.repeatCount = .infinity; animation.beginTime = AVCoreAnimationBeginTimeAtZero
+            animation.isRemovedOnCompletion = false; layer.contents = frames[0]
+            layer.add(animation, forKey: "gif")
+        }
+        return layer
+    }
+}

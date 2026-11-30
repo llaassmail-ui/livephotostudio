@@ -1,0 +1,14 @@
+# SwiftPM / Xcode build products
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj
+Generated/
+*.xcresult
+build/
+build.log
+test.log
+
+# OS noise
+.DS_Store
+Thumbs.db
