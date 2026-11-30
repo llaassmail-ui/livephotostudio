@@ -24,6 +24,7 @@ let package = Package(
                 "ComposedVideoPolicy.swift",
                 "LivePhotoSaveOutcome.swift",
                 "OverlayGeometry.swift",
+                "OrbitMath.swift",
                 "OverlayTextMetrics.swift",
             ]
         ),
@@ -38,6 +39,7 @@ let package = Package(
                 "ComposedVideoPolicyTests.swift",
                 "LivePhotoSaveOutcomeTests.swift",
                 "OverlayGeometryTests.swift",
+                "OrbitMathTests.swift",
                 "OverlayTextMetricsTests.swift",
             ]
         ),

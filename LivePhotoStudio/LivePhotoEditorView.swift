@@ -17,12 +17,17 @@ private struct StudioLayer: Identifiable {
     var center = CGPoint(x: 0.5, y: 0.5)
     var size = CGSize(width: 0.4, height: 0.2)
     var rotation: CGFloat = 0
+    var arcSpan: CGFloat = 0
+    var orbitRadius: CGFloat = 0
+    var orbitTurns: Double = 1
     var overlay: OverlayLayerItem {
         let renderedContent: OverlayLayerItem.Content
         if case .text(let text, let font, let color) = content {
             renderedContent = .text(text, font: font.withSize(OverlayTextMetrics.outputFontSize(base: Double(font.pointSize), normalizedWidth: Double(size.width))), color: color)
         } else { renderedContent = content }
-        return OverlayLayerItem(content: renderedContent, normalizedCenter: center, normalizedSize: size, rotation: rotation)
+        return OverlayLayerItem(content: renderedContent, normalizedCenter: center,
+                                normalizedSize: size, rotation: rotation,
+                                arcSpan: arcSpan, orbitRadius: orbitRadius, orbitTurns: orbitTurns)
     }
 }
 
@@ -184,7 +189,9 @@ struct StudioEditorView: View {
                         .allowsHitTesting(false)
                     ForEach($layers) { $layer in
                         StudioLayerView(layer: $layer, canvas: bounds, renderSize: renderSize,
-                                        playbackTime: max(0, (sourcePlayhead - start) / speed), selected: selected == layer.id,
+                                        playbackTime: max(0, (sourcePlayhead - start) / speed),
+                                        orbitDuration: max(0.001, outputDuration),
+                                        selected: selected == layer.id,
                                         select: { selected = layer.id }, changed: { invalidate() })
                     }
                 }
@@ -368,6 +375,22 @@ struct StudioEditorView: View {
                     get: { Double(binding.wrappedValue.rotation) },
                     set: { binding.wrappedValue.rotation = CGFloat($0); invalidate() }
                 ), in: -Double.pi...Double.pi) { Text("旋转") }
+                if case .text = binding.wrappedValue.content {
+                    Slider(value: Binding(
+                        get: { Double(binding.wrappedValue.arcSpan) },
+                        set: { binding.wrappedValue.arcSpan = CGFloat($0); invalidate() }
+                    ), in: 0...Double.pi) { Text("弧形") }
+                }
+                Slider(value: Binding(
+                    get: { Double(binding.wrappedValue.orbitRadius) },
+                    set: { binding.wrappedValue.orbitRadius = CGFloat($0); invalidate() }
+                ), in: 0...0.35) { Text("绕圈半径") }
+                if binding.wrappedValue.orbitRadius > 0 {
+                    Slider(value: Binding(
+                        get: { binding.wrappedValue.orbitTurns },
+                        set: { binding.wrappedValue.orbitTurns = $0; invalidate() }
+                    ), in: 0.3...3) { Text("绕圈圈数") }
+                }
             }
             .font(.caption)
         }
@@ -468,19 +491,30 @@ private struct StudioLayerView: View {
     let canvas: CGSize
     let renderSize: CGSize
     let playbackTime: Double
+    let orbitDuration: Double
     let selected: Bool
     let select: () -> Void
     let changed: () -> Void
     @State private var dragOrigin: CGPoint?
     @State private var scaleOrigin: CGSize?
     @State private var rotationOrigin: CGFloat?
+    /// Orbit offset for the current playback frame, or zero when orbiting is off.
+    private var orbit: (x: CGFloat, y: CGFloat) {
+        guard layer.orbitRadius > 0 else { return (0, 0) }
+        let angle = OrbitMath.angle(at: playbackTime, duration: orbitDuration, turns: layer.orbitTurns)
+        let offset = OrbitMath.orbitOffset(angle: angle,
+                                           radiusX: Double(layer.orbitRadius),
+                                           radiusY: Double(layer.orbitRadius))
+        return (CGFloat(offset.x), CGFloat(offset.y))
+    }
     var body: some View {
         content
             .frame(width: canvas.width * layer.size.width, height: canvas.height * layer.size.height)
             .overlay { Rectangle().stroke(selected ? Color.orange : Color.clear, style: StrokeStyle(lineWidth: 2, dash: [5])) }
             .contentShape(Rectangle())
             .rotationEffect(.radians(Double(layer.rotation)))
-            .position(x: canvas.width * layer.center.x, y: canvas.height * layer.center.y)
+            .position(x: canvas.width * (layer.center.x + orbit.x),
+                      y: canvas.height * (layer.center.y + orbit.y))
             .onTapGesture(perform: select)
             .gesture(DragGesture(coordinateSpace: .named("studioCanvas")).onChanged { value in
                 select()
@@ -507,9 +541,13 @@ private struct StudioLayerView: View {
     @ViewBuilder private var content: some View {
         switch layer.content {
         case .text(let text, let font, let color):
-            Text(text).font(.system(size: OverlayTextMetrics.previewFontSize(base: Double(font.pointSize), normalizedWidth: Double(layer.size.width), canvasWidth: Double(canvas.width), renderWidth: Double(renderSize.width)), weight: .bold))
-                .foregroundStyle(Color(uiColor: color)).multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // Same rasterizer as the exporter, so arcs and fonts cannot drift apart.
+            Image(uiImage: TextRasterizer.image(
+                text: text, font: font, color: color,
+                size: CGSize(width: renderSize.width * layer.size.width,
+                             height: renderSize.height * layer.size.height),
+                arcSpan: layer.arcSpan, forPreview: true))
+                .resizable().scaledToFit()
         case .image(let image): Image(uiImage: image).resizable().scaledToFit()
         case .gif(let data):
             AnimatedGIFPreview(data: data, playbackTime: playbackTime)

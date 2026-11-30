@@ -10,6 +10,11 @@ struct OverlayLayerItem {
     let normalizedCenter: CGPoint
     let normalizedSize: CGSize
     let rotation: CGFloat
+    /// Total sweep of text along an arc, in radians. 0 draws straight text.
+    var arcSpan: CGFloat = 0
+    /// Orbit radius as a fraction of the canvas; 0 disables orbiting.
+    var orbitRadius: CGFloat = 0
+    var orbitTurns: Double = 1
 }
 
 final class LivePhotoComposer {
@@ -58,7 +63,7 @@ final class LivePhotoComposer {
                 guard size.width > 0, size.height > 0 else { throw MediaError.invalid("无效视频尺寸") }
                 let parent = CALayer(); parent.frame = CGRect(origin: .zero, size: size)
                 let picture = CALayer(); picture.frame = parent.bounds; parent.addSublayer(picture)
-                for item in overlays { parent.addSublayer(try buildLayer(item, canvas: size)) }
+                for item in overlays { parent.addSublayer(try buildLayer(item, canvas: size, duration: outputDuration.seconds)) }
                 let instruction = AVMutableVideoCompositionInstruction()
                 instruction.timeRange = CMTimeRange(start: .zero, duration: outputDuration)
                 let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: video)
@@ -109,7 +114,7 @@ final class LivePhotoComposer {
         }
     }
 
-    private static func buildLayer(_ item: OverlayLayerItem, canvas: CGSize) throws -> CALayer {
+    private static func buildLayer(_ item: OverlayLayerItem, canvas: CGSize, duration: Double) throws -> CALayer {
         guard [item.normalizedCenter.x, item.normalizedCenter.y, item.normalizedSize.width, item.normalizedSize.height, item.rotation].allSatisfy({ $0.isFinite }), item.normalizedSize.width > 0, item.normalizedSize.height > 0 else { throw MediaError.invalid("无效叠层坐标") }
         let layer = CALayer()
         layer.bounds = OverlayGeometry.layerBounds(size: item.normalizedSize, canvas: canvas)
@@ -118,11 +123,9 @@ final class LivePhotoComposer {
         layer.contentsGravity = .resizeAspect
         switch item.content {
         case .text(let string, let font, let color):
-            let format = UIGraphicsImageRendererFormat(); format.scale = 1
-            layer.contents = UIGraphicsImageRenderer(size: layer.bounds.size, format: format).image { _ in
-                let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center
-                (string as NSString).draw(in: layer.bounds, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
-            }.cgImage
+            // One renderer serves both preview and export, including arc layout.
+            layer.contents = TextRasterizer.image(text: string, font: font, color: color,
+                                                  size: layer.bounds.size, arcSpan: item.arcSpan).cgImage
         case .image(let image):
             guard image.size.width > 0, image.size.height > 0 else { throw MediaError.invalid("无效贴纸") }
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
@@ -151,6 +154,28 @@ final class LivePhotoComposer {
             animation.repeatCount = .infinity; animation.beginTime = AVCoreAnimationBeginTimeAtZero
             animation.isRemovedOnCompletion = false; layer.contents = frames[0]
             layer.add(animation, forKey: "gif")
+        }
+        // Orbiting text: the same geometry the preview uses, expressed for CA's y-up space.
+        if item.orbitRadius.isFinite, item.orbitRadius > 0, duration.isFinite, duration > 0 {
+            let base = OverlayGeometry.layerPosition(center: item.normalizedCenter, canvas: canvas)
+            let rx = item.orbitRadius * canvas.width
+            let ry = item.orbitRadius * canvas.height
+            let path = UIBezierPath()
+            let steps = 72
+            for step in 0...steps {
+                let angle = 2 * CGFloat.pi * CGFloat(step) / CGFloat(steps)
+                let point = CGPoint(x: base.x + rx * sin(angle), y: base.y + ry * cos(angle))
+                if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            path.close()
+            let orbit = CAKeyframeAnimation(keyPath: "position")
+            orbit.path = path.cgPath
+            orbit.duration = duration
+            orbit.repeatCount = 1
+            orbit.calculationMode = .paced
+            orbit.beginTime = AVCoreAnimationBeginTimeAtZero
+            orbit.isRemovedOnCompletion = false
+            layer.add(orbit, forKey: "orbit")
         }
         return layer
     }
