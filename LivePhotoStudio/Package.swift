@@ -27,6 +27,7 @@ let package = Package(
                 "OverlayGeometry.swift",
                 "OrbitMath.swift",
                 "ClipDefaults.swift",
+                "TrajectoryPath.swift",
                 "OverlayTextMetrics.swift",
             ]
         ),
@@ -44,6 +45,7 @@ let package = Package(
                 "OverlayGeometryTests.swift",
                 "OrbitMathTests.swift",
                 "ClipDefaultsTests.swift",
+                "TrajectoryPathTests.swift",
                 "OverlayTextMetricsTests.swift",
             ]
         ),

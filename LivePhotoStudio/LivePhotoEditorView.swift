@@ -20,6 +20,7 @@ private struct StudioLayer: Identifiable {
     var arcSpan: CGFloat = 0
     var orbitRadius: CGFloat = 0
     var orbitTurns: Double = 1
+    var trajectory: [TrajectoryPoint] = []
     var overlay: OverlayLayerItem {
         let renderedContent: OverlayLayerItem.Content
         if case .text(let text, let font, let color) = content {
@@ -27,7 +28,8 @@ private struct StudioLayer: Identifiable {
         } else { renderedContent = content }
         return OverlayLayerItem(content: renderedContent, normalizedCenter: center,
                                 normalizedSize: size, rotation: rotation,
-                                arcSpan: arcSpan, orbitRadius: orbitRadius, orbitTurns: orbitTurns)
+                                arcSpan: arcSpan, orbitRadius: orbitRadius, orbitTurns: orbitTurns,
+                                trajectory: trajectory)
     }
 }
 
@@ -46,6 +48,7 @@ struct StudioEditorView: View {
     @State private var speed = 1.0
     @State private var still = 0.0
     @State private var muted = false
+    @State private var recordingTrajectory = false
     @State private var layers: [StudioLayer] = []
     @State private var selected: UUID?
     @State private var textDraft = ""
@@ -235,6 +238,8 @@ struct StudioEditorView: View {
                         StudioLayerView(layer: $layer, canvas: bounds, renderSize: renderSize,
                                         playbackTime: max(0, (sourcePlayhead - start) / speed),
                                         orbitDuration: max(0.001, outputDuration),
+                                        recordingTrajectory: recordingTrajectory && selected == layer.id,
+                                        onRecordTrajectory: { recordTrajectoryPoint(for: layer.id) },
                                         selected: selected == layer.id,
                                         select: { selected = layer.id }, changed: { invalidate() })
                     }
@@ -454,6 +459,17 @@ struct StudioEditorView: View {
                         set: { binding.wrappedValue.orbitTurns = $0; invalidate() }
                     ), in: 0.3...3) { Text("绕圈圈数") }
                 }
+                Divider()
+                Toggle("拖拽成轨迹", isOn: $recordingTrajectory).font(.caption)
+                Text("开启后，把图层拖到新位置就会按当前播放位置记一个点；轨迹优先于绕圈。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Text("轨迹点 \(binding.wrappedValue.trajectory.count) 个")
+                    .font(.caption2).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button("按当前画面记一点") { recordTrajectoryPoint(for: id) }
+                    Button("清除轨迹", role: .destructive) { clearTrajectory(for: id) }
+                        .disabled(binding.wrappedValue.trajectory.isEmpty)
+                }.buttonStyle(.bordered)
             }
             .font(.caption)
         }
@@ -519,6 +535,25 @@ struct StudioEditorView: View {
                                orbitTurns: source.orbitTurns)
         layers.append(copy)
         selected = copy.id
+        invalidate()
+    }
+
+    /// Records the layer's current centre at the current playhead position.
+    private func recordTrajectoryPoint(for id: UUID) {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return }
+        let duration = max(0.001, outputDuration)
+        let time = min(max(0, sourcePlayhead - start) / max(speed, 0.0001), duration)
+        var points = layers[index].trajectory
+        points.append(TrajectoryPoint(time: time,
+                                      x: Double(layers[index].center.x),
+                                      y: Double(layers[index].center.y)))
+        layers[index].trajectory = TrajectoryPath.usablePoints(points, duration: duration)
+        invalidate()
+    }
+
+    private func clearTrajectory(for id: UUID) {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return }
+        layers[index].trajectory = []
         invalidate()
     }
 
@@ -618,6 +653,8 @@ private struct StudioLayerView: View {
     let renderSize: CGSize
     let playbackTime: Double
     let orbitDuration: Double
+    let recordingTrajectory: Bool
+    let onRecordTrajectory: () -> Void
     let selected: Bool
     let select: () -> Void
     let changed: () -> Void
@@ -633,14 +670,20 @@ private struct StudioLayerView: View {
                                            radiusY: Double(layer.orbitRadius))
         return (CGFloat(offset.x), CGFloat(offset.y))
     }
+    /// Trajectory wins; otherwise static centre plus any orbit offset.
+    private var resolvedCenter: CGPoint {
+        if let point = TrajectoryPath.position(in: layer.trajectory, at: playbackTime, duration: orbitDuration) {
+            return CGPoint(x: CGFloat(point.x), y: CGFloat(point.y))
+        }
+        return CGPoint(x: layer.center.x + orbit.x, y: layer.center.y + orbit.y)
+    }
     var body: some View {
         content
             .frame(width: canvas.width * layer.size.width, height: canvas.height * layer.size.height)
             .overlay { Rectangle().stroke(selected ? Color.orange : Color.clear, style: StrokeStyle(lineWidth: 2, dash: [5])) }
             .contentShape(Rectangle())
             .rotationEffect(.radians(Double(layer.rotation)))
-            .position(x: canvas.width * (layer.center.x + orbit.x),
-                      y: canvas.height * (layer.center.y + orbit.y))
+            .position(x: canvas.width * resolvedCenter.x, y: canvas.height * resolvedCenter.y)
             .onTapGesture(perform: select)
             .gesture(DragGesture(coordinateSpace: .named("studioCanvas")).onChanged { value in
                 select()
@@ -648,7 +691,10 @@ private struct StudioLayerView: View {
                 let origin = dragOrigin ?? layer.center
                 layer.center = CGPoint(x: min(1, max(0, origin.x + value.translation.width / max(canvas.width, 1))), y: min(1, max(0, origin.y + value.translation.height / max(canvas.height, 1))))
                 changed()
-            }.onEnded { _ in dragOrigin = nil })
+            }.onEnded { _ in
+                dragOrigin = nil
+                if recordingTrajectory { onRecordTrajectory() }
+            })
             .simultaneousGesture(MagnifyGesture().onChanged { value in
                 select()
                 if scaleOrigin == nil { scaleOrigin = layer.size }

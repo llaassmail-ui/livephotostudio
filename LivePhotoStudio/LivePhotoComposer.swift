@@ -15,6 +15,8 @@ struct OverlayLayerItem {
     /// Orbit radius as a fraction of the canvas; 0 disables orbiting.
     var orbitRadius: CGFloat = 0
     var orbitTurns: Double = 1
+    /// Hand-drawn movement path on the output timeline. Takes precedence over the orbit.
+    var trajectory: [TrajectoryPoint] = []
 }
 
 final class LivePhotoComposer {
@@ -155,8 +157,24 @@ final class LivePhotoComposer {
             animation.isRemovedOnCompletion = false; layer.contents = frames[0]
             layer.add(animation, forKey: "gif")
         }
-        // Orbiting text: the same geometry the preview uses, expressed for CA's y-up space.
-        if item.orbitRadius.isFinite, item.orbitRadius > 0, duration.isFinite, duration > 0 {
+        // A drawn trajectory wins over the circular orbit; the two are mutually exclusive.
+        if item.trajectory.count >= TrajectoryPath.minimumPoints,
+           let frames = try? TrajectoryPath.keyframes(item.trajectory, duration: duration),
+           frames.points.count >= TrajectoryPath.minimumPoints,
+           frames.times.count == frames.points.count,
+           duration.isFinite, duration > 0 {
+            let positions = frames.points.map { point in
+                CGPoint(x: canvas.width * CGFloat(point.x),
+                        y: canvas.height * (1 - CGFloat(point.y)))
+            }
+            let pathAnimation = CAKeyframeAnimation(keyPath: "position")
+            pathAnimation.values = positions
+            pathAnimation.keyTimes = frames.times.map { NSNumber(value: $0) }
+            pathAnimation.duration = duration
+            pathAnimation.beginTime = AVCoreAnimationBeginTimeAtZero
+            pathAnimation.isRemovedOnCompletion = false
+            layer.add(pathAnimation, forKey: "trajectory")
+        } else if item.orbitRadius.isFinite, item.orbitRadius > 0, duration.isFinite, duration > 0 {
             let base = OverlayGeometry.layerPosition(center: item.normalizedCenter, canvas: canvas)
             let rx = item.orbitRadius * canvas.width
             let ry = item.orbitRadius * canvas.height
