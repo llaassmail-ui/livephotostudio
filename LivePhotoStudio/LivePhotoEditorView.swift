@@ -82,7 +82,7 @@ struct StudioEditorView: View {
             VStack(spacing: 18) {
                 if loading { ProgressView("读取媒体…") }
                 canvas
-                Text(preview ? "合成预览：与导出完全相同的画面和时间轴" : "布局编辑：点选图层，单指拖动，双指缩放及旋转")
+                Text(preview ? "合成预览：与导出完全相同的画面和时间轴" : "点画面上的 ▶ 播放；改倍速/静音立即生效。拖动缩略帧可换起点，拖动播放指针看对应画面。")
                     .font(.caption).foregroundStyle(.secondary)
                 if let id = selected, let layer = layers.first(where: { $0.id == id }) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -195,6 +195,29 @@ struct StudioEditorView: View {
                                         select: { selected = layer.id }, changed: { invalidate() })
                     }
                 }
+                // Controls belong on the picture, not buried in the list below it.
+                if !preview {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 10) {
+                            Button { livePreview.toggle() } label: {
+                                Image(systemName: livePreview.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.system(size: 42))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .black.opacity(0.45))
+                            }
+                            .buttonStyle(.plain)
+                            Text(muted ? "静音" : "有声")
+                                .font(.caption).bold()
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(muted ? Color.orange.opacity(0.9) : Color.black.opacity(0.5))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                            Spacer()
+                        }
+                        .padding(12)
+                    }
+                }
             }.coordinateSpace(name: "studioCanvas").clipped()
         }
         .aspectRatio(renderSize.width / renderSize.height, contentMode: .fit)
@@ -241,7 +264,7 @@ struct StudioEditorView: View {
                 }.buttonStyle(.bordered)
             }
             Text(String(format: "输出 %.2f / 15 秒 · 封面 %.2f 秒", outputDuration, still))
-            if outputDuration > 3.2 {
+            if ClipDefaults.exceedsPlatformWindow(outputDuration) {
                 Text("提示：iOS 实况照片通常只播放封面前后约 3 秒，超出部分可能不会播放。")
                     .font(.caption).foregroundStyle(.orange)
             }
@@ -266,9 +289,10 @@ struct StudioEditorView: View {
             // iOS Live Photos are designed around ~3 seconds and only play a short window
             // around the still frame, so a short default with a centred cover is what users
             // actually see. Longer clips stay available but are labelled as partial playback.
-            length = min(assetDuration, 3)
+            length = ClipDefaults.initialLength(sourceDuration: assetDuration)
             loading = false
-            still = min(coverLimit, max(0, outputDuration / 2 - 1.0 / 60))
+            // Centre the still frame: that is what makes the short window iOS plays feel whole.
+            still = min(coverLimit, ClipDefaults.centeredStill(outputDuration: outputDuration))
             livePreview.configure(url: videoURL, start: start, length: length, speed: speed, muted: muted)
             sourcePlayhead = start
             refreshCover()

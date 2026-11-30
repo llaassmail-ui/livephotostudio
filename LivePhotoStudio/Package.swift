@@ -25,6 +25,7 @@ let package = Package(
                 "LivePhotoSaveOutcome.swift",
                 "OverlayGeometry.swift",
                 "OrbitMath.swift",
+                "ClipDefaults.swift",
                 "OverlayTextMetrics.swift",
             ]
         ),
@@ -40,6 +41,7 @@ let package = Package(
                 "LivePhotoSaveOutcomeTests.swift",
                 "OverlayGeometryTests.swift",
                 "OrbitMathTests.swift",
+                "ClipDefaultsTests.swift",
                 "OverlayTextMetricsTests.swift",
             ]
         ),

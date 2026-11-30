@@ -22,6 +22,7 @@ final class LivePreviewController: ObservableObject {
 
     func configure(url: URL, start: Double, length: Double, speed: Double, muted: Bool) {
         clear()
+        activatePlaybackSession()
         setParameters(start: start, length: length, speed: speed, muted: muted)
         player.actionAtItemEnd = .pause
         player.replaceCurrentItem(with: AVPlayerItem(url: url))
@@ -101,6 +102,15 @@ final class LivePreviewController: ObservableObject {
         }
         player.replaceCurrentItem(with: nil)
         sourceTime = 0
+    }
+
+    /// The default audio session category is `.ambient`, which the iPhone's side switch
+    /// silences. Users read that as "the app is muted" even though the exported file keeps
+    /// its audio. `.playback` makes the preview audible and matches what gets written out.
+    private func activatePlaybackSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+        try? session.setActive(true)
     }
 
     // Stay inside the exclusive segment end even for a short clip.
