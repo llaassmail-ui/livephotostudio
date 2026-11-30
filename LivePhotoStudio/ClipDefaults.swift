@@ -1,39 +1,26 @@
 import Foundation
 
-/// The clip defaults that decide what a saved Live Photo actually plays back.
+/// Defaults for a freshly imported clip.
 ///
-/// iOS Live Photos are designed around roughly three seconds and are played as a short
-/// window around the still frame, so a longer clip is not seen in full. These rules used to
-/// live as literals inside the editor view; keeping them here makes them testable and
-/// gives the UI one place to ask.
+/// The product limit here is an OUTPUT length of 15 seconds, so the default keeps the whole
+/// clip up to that cap instead of silently shortening it. How much of a saved Live Photo the
+/// system actually plays back is device behaviour that must be verified on hardware; this file
+/// deliberately makes no claim about it.
 struct ClipDefaults {
-    /// Clip length selected when the imported video is longer than this.
-    static let standardClip: Double = 3
+    /// Product cap for the composed output. Kept equal to the engine's enforced limit so the
+    /// editor can never offer a selection the exporter would reject.
+    static let maximumClip: Double = ComposedVideoPolicy.maximumOutput
 
-    /// Above this output length the editor warns that iOS may only play part of the clip.
-    static let platformWindow: Double = 3.2
-
-    /// Initial source length for a freshly loaded asset.
+    /// Initial source length for a freshly loaded asset: everything up to the cap.
     static func initialLength(sourceDuration: Double) -> Double {
         guard sourceDuration.isFinite, sourceDuration > 0 else { return 0 }
-        return min(sourceDuration, standardClip)
+        return min(sourceDuration, maximumClip)
     }
 
-    /// Output time to park the still frame: the middle of the clip, which is what makes the
-    /// played window feel complete. Clamped to frames that exist in the encoded file.
-    static func centeredStill(outputDuration: Double,
-                              frameDuration: Double = ComposedVideoPolicy.frameDuration) -> Double {
+    /// Default still-frame time, in output seconds. The first frame is predictable and is the
+    /// frame the user sees when scrubbing to the start; the cover control can move it later.
+    static func initialStill(outputDuration: Double) -> Double {
         guard outputDuration.isFinite, outputDuration > 0 else { return 0 }
-        let safeFrame = frameDuration.isFinite && frameDuration > 0
-            ? frameDuration
-            : ComposedVideoPolicy.frameDuration
-        let limit = max(0, outputDuration - safeFrame)
-        let middle = outputDuration / 2 - safeFrame / 2
-        return min(max(0, middle), limit)
-    }
-
-    /// True when the clip is long enough that iOS may play only a portion of it.
-    static func exceedsPlatformWindow(_ outputDuration: Double) -> Bool {
-        outputDuration.isFinite && outputDuration > platformWindow
+        return 0
     }
 }

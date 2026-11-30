@@ -308,10 +308,6 @@ struct StudioEditorView: View {
                 }.buttonStyle(.bordered)
             }
             Text(String(format: "输出 %.2f / 15 秒 · 封面 %.2f 秒", outputDuration, still))
-            if ClipDefaults.exceedsPlatformWindow(outputDuration) {
-                Text("提示：iOS 实况照片通常只播放封面前后约 3 秒，超出部分可能不会播放。")
-                    .font(.caption).foregroundStyle(.orange)
-            }
             Toggle("静音", isOn: $muted).onChange(of: muted) { _, _ in
                 invalidate(); updateLivePreview()
             }
@@ -335,8 +331,7 @@ struct StudioEditorView: View {
             // actually see. Longer clips stay available but are labelled as partial playback.
             length = ClipDefaults.initialLength(sourceDuration: assetDuration)
             loading = false
-            // Centre the still frame: that is what makes the short window iOS plays feel whole.
-            still = min(coverLimit, ClipDefaults.centeredStill(outputDuration: outputDuration))
+            still = min(coverLimit, ClipDefaults.initialStill(outputDuration: outputDuration))
             livePreview.configure(url: videoURL, start: start, length: length, speed: speed, muted: muted)
             sourcePlayhead = start
             refreshCover()

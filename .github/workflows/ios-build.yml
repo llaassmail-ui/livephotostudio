@@ -82,7 +82,7 @@ jobs:
   # this job only proves the test target still links on Apple's SDK.
   simulator-tests:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 12
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
