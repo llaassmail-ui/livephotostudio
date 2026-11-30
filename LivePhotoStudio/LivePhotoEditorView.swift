@@ -82,12 +82,17 @@ struct StudioEditorView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                if loading { ProgressView("读取媒体…") }
-                canvas
-                Text(preview ? "合成预览：与导出完全相同的画面和时间轴" : "点画面上的 ▶ 播放；拖动缩略帧换起点，拖动播放指针看画面对应帧。导出的实况照片在相册中需长按才播放动画。")
-                    .font(.caption).foregroundStyle(.secondary)
+        VStack(spacing: 10) {
+            if loading { ProgressView("读取媒体…") }
+            // Pinned on purpose: settings scroll beneath the picture so the frame being
+            // adjusted never disappears.
+            canvas
+            Text(preview ? "合成预览：与导出完全相同的画面和时间轴" : "点画面上的 ▶ 播放；拖动缩略帧换起点，拖动播放指针看画面对应帧。导出的实况照片在相册中需长按才播放动画。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            ScrollView {
+                VStack(spacing: 18) {
                 if let id = selected, let layer = layers.first(where: { $0.id == id }) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
@@ -103,6 +108,8 @@ struct StudioEditorView: View {
                             Spacer()
                             Button("取消选择") { selected = nil }.buttonStyle(.bordered)
                         }
+                        Text("编辑文字=改内容与样式；删除=移除这一层；上移/下移=决定叠放顺序；复制=做重影或多行。")
+                            .font(.caption2).foregroundStyle(.secondary)
                         HStack(spacing: 8) {
                             Button { moveLayer(id: id, up: true) } label: {
                                 Image(systemName: "arrow.up.square")
@@ -117,11 +124,13 @@ struct StudioEditorView: View {
                         }
                         // Dragging on a small canvas is fiddly, so every property also has a
                         // precise control. This is the dependable path on a phone.
-                        Text("微调").font(.caption2).foregroundStyle(.secondary)
+                        Text("微调 · 下面的滑块都是精调，也可以直接在画面上拖动元素")
+                            .font(.caption2).foregroundStyle(.secondary)
                         layerSliders(id: id)
                         if textFont(of: id) != nil {
                             Divider()
-                            Text("文字样式").font(.caption2).foregroundStyle(.secondary)
+                            Text("文字样式 · 色块改颜色，滑块改字号，开关切换加粗")
+                                .font(.caption2).foregroundStyle(.secondary)
                             HStack(spacing: 10) {
                                 ForEach(presetColors.indices, id: \.self) { index in
                                     Circle()
@@ -136,7 +145,7 @@ struct StudioEditorView: View {
                                 Slider(value: Binding(
                                     get: { Double(fontSize) },
                                     set: { setTextFontSize(CGFloat($0), id: id) }
-                                ), in: 8...max(14, Double(renderSize.width) * 0.15)) { Text("字号") }
+                                ), in: 8...max(14, Double(renderSize.width) * 0.15)) { Text("字号 · 导出像素大小") }
                                 .font(.caption)
                             }
                             Toggle("加粗", isOn: Binding(
@@ -170,6 +179,8 @@ struct StudioEditorView: View {
                         } label: { Label("清空", systemImage: "trash") }
                     }
                 }.buttonStyle(.bordered)
+                Text("文字=加文字图层；图片/GIF=从相库选择；文件=从「文件」App 导入；清空=删掉所有图层。")
+                    .font(.caption2).foregroundStyle(.secondary)
                 timingControls
                 HStack {
                     Button(preview ? "返回编辑" : "生成预览") {
@@ -178,10 +189,11 @@ struct StudioEditorView: View {
                     }.buttonStyle(.bordered)
                     Button("导出到照片") { compose(save: true) }.buttonStyle(.borderedProminent)
                 }.disabled(loading || duration <= 0)
-                Text("预览生成后可直接保存；修改任意参数或图层会使旧预览失效。GIF 按原始帧延迟循环。")
+                Text("「生成预览」= 合成后先播放核对；「导出到照片」= 存成实况并显示自检时长。改参数或图层会让旧预览失效。")
                     .font(.caption).foregroundStyle(.secondary)
                 if busy { ProgressView("正在合成 / 保存，请稍候…") }
-            }.padding()
+                }.padding(.vertical)
+            }
         }
         .disabled(busy)
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -271,7 +283,7 @@ struct StudioEditorView: View {
             }.coordinateSpace(name: "studioCanvas").clipped()
         }
         .aspectRatio(renderSize.width / renderSize.height, contentMode: .fit)
-        .frame(maxHeight: 440)
+        .frame(maxHeight: 380)
         .background(.black)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .accessibilityLabel("视频画布")
@@ -285,6 +297,8 @@ struct StudioEditorView: View {
                     Text("0.5×").tag(0.5); Text("1×").tag(1.0); Text("1.5×").tag(1.5); Text("2×").tag(2.0)
                 }.pickerStyle(.segmented)
             }
+            Text("倍速改变成片的播放速度：0.5× 变慢且时长翻倍，2× 变快且时长减半。")
+                .font(.caption2).foregroundStyle(.secondary)
             .onChange(of: speed) { _, _ in
                 // Speed changes the output→source mapping (source = start + still * speed),
                 // so the canvas cover frame is now stale and must be re-extracted.
@@ -299,6 +313,8 @@ struct StudioEditorView: View {
                                  livePreview.seek(seconds)
                              },
                              onTrimChanged: { normalizeTiming() })
+            Text("拖左右两个把手改开始/结束；拖白色指针可逐帧看画面，「将当前帧设为封面」把指针这一帧当封面。")
+                .font(.caption2).foregroundStyle(.secondary)
             HStack {
                 Button {
                     player?.pause(); preview = false
@@ -313,10 +329,12 @@ struct StudioEditorView: View {
                     invalidate()
                 }.buttonStyle(.bordered)
             }
-            Text(String(format: "输出 %.2f / 15 秒 · 封面 %.2f 秒", outputDuration, still))
+            Text(String(format: "输出 %.2f / 15 秒 · 封面 %.2f 秒（上限 15 秒按倍速折算）", outputDuration, still))
             Toggle("静音", isOn: $muted).onChange(of: muted) { _, _ in
                 invalidate(); updateLivePreview()
             }
+            Text("静音关 = 成片保留声音。预览是否出声与手机侧边静音开关无关。")
+                .font(.caption2).foregroundStyle(.secondary)
             Toggle("文字被物体遮挡（实验）", isOn: $occlusion).onChange(of: occlusion) { _, on in
                 if on && speed != 1.0 { speed = 1.0 }
                 invalidate()
@@ -439,38 +457,38 @@ struct StudioEditorView: View {
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.center.x) },
                     set: { binding.wrappedValue.center.x = CGFloat($0); invalidate() }
-                ), in: 0...1) { Text("左右") }
+                ), in: 0...1) { Text("左右 · 画面水平位置") }
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.center.y) },
                     set: { binding.wrappedValue.center.y = CGFloat($0); invalidate() }
-                ), in: 0...1) { Text("上下") }
+                ), in: 0...1) { Text("上下 · 画面垂直位置") }
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.size.width) },
                     set: { resizeLayer(binding, width: $0) }
-                ), in: 0.04...1.4) { Text("大小") }
+                ), in: 0.04...1.4) { Text("大小 · 等比缩放图层") }
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.rotation) },
                     set: { binding.wrappedValue.rotation = CGFloat($0); invalidate() }
-                ), in: -Double.pi...Double.pi) { Text("旋转") }
+                ), in: -Double.pi...Double.pi) { Text("旋转 · 整个图层转角") }
                 if case .text = binding.wrappedValue.content {
                     Slider(value: Binding(
                         get: { Double(binding.wrappedValue.arcSpan) },
                         set: { binding.wrappedValue.arcSpan = CGFloat($0); invalidate() }
-                    ), in: 0...Double.pi) { Text("弧形") }
+                    ), in: 0...Double.pi) { Text("弧形 · 文字排成弧线") }
                 }
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.orbitRadius) },
                     set: { binding.wrappedValue.orbitRadius = CGFloat($0); invalidate() }
-                ), in: 0...0.35) { Text("绕圈半径") }
+                ), in: 0...0.35) { Text("绕圈半径 · 转圈的距离") }
                 if binding.wrappedValue.orbitRadius > 0 {
                     Slider(value: Binding(
                         get: { binding.wrappedValue.orbitTurns },
                         set: { binding.wrappedValue.orbitTurns = $0; invalidate() }
-                    ), in: 0.3...3) { Text("绕圈圈数") }
+                    ), in: 0.3...3) { Text("绕圈圈数 · 整段转几圈") }
                 }
                 Divider()
                 Toggle("拖拽成轨迹", isOn: $recordingTrajectory).font(.caption)
-                Text("开启后，把图层拖到新位置就会按当前播放位置记一个点；轨迹优先于绕圈。")
+                Text("开启后，把图层拖到新位置就会按当前播放位置记一个点；至少两个点才生效，轨迹优先于绕圈。")
                     .font(.caption2).foregroundStyle(.secondary)
                 Text("轨迹点 \(binding.wrappedValue.trajectory.count) 个")
                     .font(.caption2).foregroundStyle(.secondary)
