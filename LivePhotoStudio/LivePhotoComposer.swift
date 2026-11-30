@@ -27,12 +27,39 @@ final class LivePhotoComposer {
     /// timeRange is SOURCE time; stillImageTime is OUTPUT time after trim/speed.
     /// Completion is on main. Caller owns successful temporary MOV; failures remove it.
     static func compose(videoURL: URL, timeRange: CMTimeRange? = nil, stillImageTime: Double = 0,
-                        muteAudio: Bool = false, playbackSpeed: Float = 1, overlays: [OverlayLayerItem],
+                        muteAudio: Bool = false, playbackSpeed: Float = 1,
+                        occlusion: Bool = false, overlays: [OverlayLayerItem],
                         completion: @escaping (Result<(image: UIImage, videoURL: URL, coverTime: Double), Error>) -> Void) {
         Task.detached(priority: .userInitiated) {
             let output = FileManager.default.temporaryDirectory.appendingPathComponent("composed_\(UUID().uuidString).mov")
             do {
                 guard [Float(0.5), 1, 1.5, 2].contains(playbackSpeed), stillImageTime.isFinite else { throw MediaError.invalid("无效倍速或封面时间") }
+                if occlusion {
+                    // Occlusion is a different pipeline: per-frame masking cannot be baked
+                    // into a Core Animation layer tree.
+                    guard let range = timeRange else {
+                        throw MediaError.invalid("遮挡模式需要明确的片段范围")
+                    }
+                    guard abs(Double(playbackSpeed) - 1) < 0.0001 else {
+                        throw MediaError.invalid("遮挡模式暂只支持 1× 速度，请把倍速改回 1×")
+                    }
+                    let rendered = try await OccludedVideoRenderer.render(
+                        videoURL: videoURL, range: range, overlays: overlays)
+                    let renderedAsset = AVURLAsset(url: rendered)
+                    let actual = try await renderedAsset.load(.duration)
+                    try ComposedVideoPolicy.validate(actual.seconds)
+                    let cover = ComposedVideoPolicy.coverTime(stillImageTime, duration: actual.seconds)
+                    let generator = AVAssetImageGenerator(asset: renderedAsset)
+                    generator.appliesPreferredTrackTransform = true
+                    generator.requestedTimeToleranceBefore = .zero
+                    generator.requestedTimeToleranceAfter = .zero
+                    let cgImage = try generator.copyCGImage(
+                        at: CMTime(seconds: cover, preferredTimescale: 60000), actualTime: nil)
+                    DispatchQueue.main.async {
+                        completion(.success((UIImage(cgImage: cgImage), rendered, cover)))
+                    }
+                    return
+                }
                 let asset = AVURLAsset(url: videoURL)
                 guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw MediaError.invalid("无视频轨道") }
                 let duration = try await asset.load(.duration)

@@ -49,6 +49,7 @@ struct StudioEditorView: View {
     @State private var still = 0.0
     @State private var muted = false
     @State private var recordingTrajectory = false
+    @State private var occlusion = false
     @State private var layers: [StudioLayer] = []
     @State private var selected: UUID?
     @State private var textDraft = ""
@@ -315,6 +316,14 @@ struct StudioEditorView: View {
             Text(String(format: "输出 %.2f / 15 秒 · 封面 %.2f 秒", outputDuration, still))
             Toggle("静音", isOn: $muted).onChange(of: muted) { _, _ in
                 invalidate(); updateLivePreview()
+            }
+            Toggle("文字被物体遮挡（实验）", isOn: $occlusion).onChange(of: occlusion) { _, on in
+                if on && speed != 1.0 { speed = 1.0 }
+                invalidate()
+            }
+            if occlusion {
+                Text("遮挡为逐帧抠像：只支持 1× 速度、片段 ≤ 3 秒、输出约 720p，导出需 30 秒以上，且成片不含声音。")
+                    .font(.caption).foregroundStyle(.orange)
             }
         }.font(.subheadline)
     }
@@ -612,7 +621,8 @@ struct StudioEditorView: View {
         let capturedRevision = revision
         LivePhotoComposer.compose(videoURL: videoURL,
                                   timeRange: CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600), duration: CMTime(seconds: length, preferredTimescale: 600)),
-                                  stillImageTime: still, muteAudio: muted, playbackSpeed: Float(speed), overlays: layers.map(\.overlay)) { result in
+                                  stillImageTime: still, muteAudio: muted, playbackSpeed: Float(speed),
+                                  occlusion: occlusion, overlays: layers.map(\.overlay)) { result in
             Task { @MainActor in
             guard operation == token else {
                 if case .success(let value) = result { try? FileManager.default.removeItem(at: value.videoURL) }
