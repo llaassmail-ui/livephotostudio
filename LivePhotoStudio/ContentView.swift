@@ -62,5 +62,23 @@ struct ContentView: View {
             if url != imported?.url { try? manager.removeItem(at: url) }
         }
     }
-    private func open(_ mode: ZLPhotoPickerWrapper.PickMode) { pickerMode = mode; showPicker = true }
+    private func open(_ mode: ZLPhotoPickerWrapper.PickMode) {
+        switch mode {
+        case .videoOnly:
+            pickerMode = mode
+            showPicker = true
+            return
+        case .livePhotoOnly:
+            break
+        }
+        // Ask for read access first: without it the picker cannot report the asset
+        // identifier and the first Live Photo import degrades to "video only".
+        ZLPhotoPickerWrapper.prepareLivePhotoAccess { granted in
+            pickerMode = mode
+            showPicker = true
+            if granted == false {
+                message = "未获得「照片」读取权限：实况照片第一次导入只能拿到视频。请到 设置 → 隐私与安全性 → 照片 允许本 App 访问后重试。"
+            }
+        }
+    }
 }

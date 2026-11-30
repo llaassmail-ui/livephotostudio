@@ -114,6 +114,26 @@ struct ZLPhotoPickerWrapper: UIViewControllerRepresentable {
             DispatchQueue.main.async { self.importLivePhoto(result: result, provider: provider) }
         }
 
+        /// Ask for library read access BEFORE presenting the picker.
+        ///
+        /// `PHPickerResult.assetIdentifier` is only populated when the app already holds
+        /// read access, so presenting the picker first leaves the identifier nil and the
+        /// import silently degrades to the video-only fallback on the very first run.
+        static func prepareLivePhotoAccess(_ completion: @escaping (Bool) -> Void) {
+            let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            switch status {
+            case .authorized, .limited:
+                completion(true)
+            case .notDetermined:
+                PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+                    let granted = newStatus == .authorized || newStatus == .limited
+                    DispatchQueue.main.async { completion(granted) }
+                }
+            default:
+                completion(false)
+            }
+        }
+
         private func writePairedVideo(of asset: PHAsset, completion: @escaping (Result<URL, Error>) -> Void) {
             guard let resource = PHAssetResource.assetResources(for: asset)
                 .first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else {

@@ -145,7 +145,7 @@ struct StudioEditorView: View {
                                 Slider(value: Binding(
                                     get: { Double(fontSize) },
                                     set: { setTextFontSize(CGFloat($0), id: id) }
-                                ), in: 8...max(14, Double(renderSize.width) * 0.15)) { Text("字号 · 导出像素大小") }
+                                ), in: 8...max(14, Double(renderSize.width) * 0.15)) { Text(String(format: "字号 %.0f · 导出像素大小（预览按比例缩放）", Double(fontSize))) }
                                 .font(.caption)
                             }
                             Toggle("加粗", isOn: Binding(
@@ -457,34 +457,34 @@ struct StudioEditorView: View {
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.center.x) },
                     set: { binding.wrappedValue.center.x = CGFloat($0); invalidate() }
-                ), in: 0...1) { Text("左右 · 画面水平位置") }
+                ), in: 0...1) { Text(String(format: "左右 %.0f%% · 画面水平位置", Double(binding.wrappedValue.center.x) * 100)) }
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.center.y) },
                     set: { binding.wrappedValue.center.y = CGFloat($0); invalidate() }
-                ), in: 0...1) { Text("上下 · 画面垂直位置") }
+                ), in: 0...1) { Text(String(format: "上下 %.0f%% · 画面垂直位置", Double(binding.wrappedValue.center.y) * 100)) }
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.size.width) },
                     set: { resizeLayer(binding, width: $0) }
-                ), in: 0.04...1.4) { Text("大小 · 等比缩放图层") }
+                ), in: 0.04...1.4) { Text(String(format: "大小 %.0f%% · 等比缩放图层", Double(binding.wrappedValue.size.width) * 100)) }
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.rotation) },
                     set: { binding.wrappedValue.rotation = CGFloat($0); invalidate() }
-                ), in: -Double.pi...Double.pi) { Text("旋转 · 整个图层转角") }
+                ), in: -Double.pi...Double.pi) { Text(String(format: "旋转 %.0f° · 整个图层转角", Double(binding.wrappedValue.rotation) * 180 / Double.pi)) }
                 if case .text = binding.wrappedValue.content {
                     Slider(value: Binding(
                         get: { Double(binding.wrappedValue.arcSpan) },
                         set: { binding.wrappedValue.arcSpan = CGFloat($0); invalidate() }
-                    ), in: 0...Double.pi) { Text("弧形 · 文字排成弧线") }
+                    ), in: 0...Double.pi) { Text(String(format: "弧形 %.0f° · 文字排成弧线（0=直排，180=半圆）", Double(binding.wrappedValue.arcSpan) * 180 / Double.pi)) }
                 }
                 Slider(value: Binding(
                     get: { Double(binding.wrappedValue.orbitRadius) },
                     set: { binding.wrappedValue.orbitRadius = CGFloat($0); invalidate() }
-                ), in: 0...0.35) { Text("绕圈半径 · 转圈的距离") }
+                ), in: 0...0.35) { Text(String(format: "绕圈半径 %.0f%% · 转圈的距离（0=不绕）", Double(binding.wrappedValue.orbitRadius) * 100)) }
                 if binding.wrappedValue.orbitRadius > 0 {
                     Slider(value: Binding(
                         get: { binding.wrappedValue.orbitTurns },
                         set: { binding.wrappedValue.orbitTurns = $0; invalidate() }
-                    ), in: 0.3...3) { Text("绕圈圈数 · 整段转几圈") }
+                    ), in: 0.3...3) { Text(String(format: "绕圈圈数 %.1f 圈 · 整段播放期间转几圈", binding.wrappedValue.orbitTurns)) }
                 }
                 Divider()
                 Toggle("拖拽成轨迹", isOn: $recordingTrajectory).font(.caption)
