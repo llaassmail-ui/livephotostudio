@@ -29,7 +29,7 @@ final class LivePhotoComposer {
                 let asset = AVURLAsset(url: videoURL)
                 guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw MediaError.invalid("无视频轨道") }
                 let duration = try await asset.load(.duration)
-                let available = CMTimeRangeGetIntersection(try await source.load(.timeRange), CMTimeRange(start: .zero, duration: duration))
+                let available = CMTimeRangeGetIntersection(try await source.load(.timeRange), otherRange: CMTimeRange(start: .zero, duration: duration))
                 let requested = timeRange ?? available
                 guard requested.start.seconds.isFinite, requested.duration.seconds.isFinite, requested.start.seconds >= 0, requested.duration.seconds > 0 else { throw MediaError.invalid("无效裁剪区间") }
                 let timing = try MediaTiming(sourceDuration: available.duration.seconds,
@@ -42,7 +42,7 @@ final class LivePhotoComposer {
                 try video.insertTimeRange(selected, of: source, at: .zero)
                 if !muteAudio {
                     for track in try await asset.loadTracks(withMediaType: .audio) {
-                        let range = CMTimeRangeGetIntersection(selected, try await track.load(.timeRange))
+                        let range = CMTimeRangeGetIntersection(selected, otherRange: try await track.load(.timeRange))
                         if range.duration.seconds > 0 {
                             guard let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw MediaError.invalid("无法创建音频轨道") }
                             try audio.insertTimeRange(range, of: track, at: CMTimeSubtract(range.start, selected.start))
