@@ -4,6 +4,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 import ImageIO
 
+@MainActor
 struct LivePhotoEditorView: View {
     let videoURL: URL
     var body: some View { StudioEditorView(videoURL: videoURL, title: "编辑实况照片") }
@@ -213,7 +214,10 @@ struct StudioEditorView: View {
             TimelineTrimView(videoURL: videoURL, totalDuration: duration,
                              start: $start, length: $length, playhead: $sourcePlayhead,
                              playbackSpeed: speed,
-                             onScrub: { seconds in livePreview.seek(seconds) },
+                             onScrub: { seconds in
+                                 player?.pause(); preview = false
+                                 livePreview.seek(seconds)
+                             },
                              onTrimChanged: { normalizeTiming() })
             HStack {
                 Button {
@@ -264,7 +268,7 @@ struct StudioEditorView: View {
         } catch { loading = false; message = error.localizedDescription }
     }
     private func normalizeTiming() {
-        start = min(max(0, start), max(0, duration - 0.05))
+        start = min(max(0, start), max(0, duration - min(0.05, length)))
         length = min(max(0.01, length), maxLength)
         still = min(still, coverLimit)
         invalidate()
@@ -446,10 +450,12 @@ struct StudioEditorView: View {
     private func saveResult(image: UIImage, url: URL, coverTime: Double) {
         busy = true
         LivePhotoMetadataBuilder.buildAndSaveLivePhoto(image: image, videoURL: url, stillImageTime: coverTime) { result in
-            busy = false
-            switch result {
-            case .success(let outcome): message = outcome.message
-            case .failure(let error): message = "保存失败：\(error.localizedDescription)\n若未授予权限，请到系统设置 → 隐私与安全性 → 照片中允许本 App 添加照片。"
+            Task { @MainActor in
+                busy = false
+                switch result {
+                case .success(let outcome): message = outcome.message
+                case .failure(let error): message = "保存失败：\(error.localizedDescription)\n若未授予权限，请到系统设置 → 隐私与安全性 → 照片中允许本 App 添加照片。"
+                }
             }
         }
     }

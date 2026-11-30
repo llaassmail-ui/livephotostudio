@@ -3,6 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Decoding is off-main and bounded. Playback is driven only by the editor's output time.
+@MainActor
 struct AnimatedGIFPreview: View {
     let data: Data
     let playbackTime: Double
