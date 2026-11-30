@@ -86,7 +86,13 @@ struct ZLPhotoPickerWrapper: UIViewControllerRepresentable {
                         if provider.canLoadObject(ofClass: PHLivePhoto.self) {
                             self.loadLivePhotoObject(from: provider, fallbackError: outcome)
                         } else {
-                            self.finish(outcome)
+                            // finish() reports Result<URL?, Error>; the inner helper works with
+                            // Result<URL, Error>, so bridge explicitly instead of relying on
+                            // implicit optional promotion (which the compiler rejects).
+                            switch outcome {
+                            case .success(let url): self.finish(.success(url))
+                            case .failure(let error): self.finish(.failure(error))
+                            }
                         }
                     }
                 }
@@ -125,9 +131,17 @@ struct ZLPhotoPickerWrapper: UIViewControllerRepresentable {
 
         private func loadLivePhotoObject(from provider: NSItemProvider, fallbackError: Result<URL, Error>) {
             provider.loadObject(ofClass: PHLivePhoto.self) { object, error in
-                guard let photo = object as? PHLivePhoto,
-                      let resource = PHAssetResource.assetResources(for: photo)
-                        .first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else {
+                // Split into separate statements: one combined guard made the type checker
+                // give up ("unable to type-check this expression in reasonable time").
+                guard let photo = object as? PHLivePhoto else {
+                    if let error { self.finish(.failure(error)) } else { self.finish(fallbackError) }
+                    return
+                }
+                let resources: [PHAssetResource] = PHAssetResource.assetResources(for: photo)
+                let paired: PHAssetResource? = resources.first(where: { (item: PHAssetResource) -> Bool in
+                    item.type == .pairedVideo || item.type == .fullSizePairedVideo
+                })
+                guard let resource = paired else {
                     if let error { self.finish(.failure(error)) } else { self.finish(fallbackError) }
                     return
                 }
