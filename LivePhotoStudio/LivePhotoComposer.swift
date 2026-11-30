@@ -75,6 +75,22 @@ final class LivePhotoComposer {
                 guard exporter.status == .completed else { throw exporter.error ?? MediaError.invalid("导出失败或取消") }
                 let finalAsset = AVURLAsset(url: output)
                 let actualDuration = try await finalAsset.load(.duration)
+                // Report a truncated render instead of handing back a suspicious file.
+                let expected = outputDuration.seconds
+                if actualDuration.seconds + 0.05 < expected * 0.8 {
+                    throw MediaError.invalid(String(format: "成片时长异常：期望 %.2f 秒，实际 %.2f 秒。请重试。", expected, actualDuration.seconds))
+                }
+                // Audio can be dropped by the render pipeline; a silent Live Photo must not be
+                // reported as success. Verify the real file when the source had sound.
+                if !muteAudio {
+                    let sourceAudio = try await asset.loadTracks(withMediaType: .audio)
+                    if !sourceAudio.isEmpty {
+                        let outputAudio = try await finalAsset.loadTracks(withMediaType: .audio)
+                        if outputAudio.isEmpty {
+                            throw MediaError.invalid("音频丢失：素材有声音，但成片没有音轨。请确认没有开启“静音”，然后重试；若仍失败请换一个带声音的视频。")
+                        }
+                    }
+                }
                 // Clamp against the REAL encoded duration so the extracted frame and the
                 // metadata marker written later refer to exactly the same instant.
                 // A cover outside the encoded range would otherwise silently drift.

@@ -163,6 +163,13 @@ final class LivePhotoMetadataBuilder {
         writer.endSession(atSourceTime: duration)
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in writer.finishWriting { c.resume() } }
         guard writer.status == .completed else { throw writer.error ?? BuilderError.invalidMedia("媒体封装未完成") }
+        // Verify the mux kept the audio instead of silently shipping a silent asset.
+        if tracks.contains(where: { $0.mediaType == .audio }) {
+            let writtenAudio = try await AVURLAsset(url: outputURL).loadTracks(withMediaType: .audio)
+            if writtenAudio.isEmpty {
+                throw BuilderError.invalidMedia("封装后音频丢失：请重试，或换一个带声音的素材。")
+            }
+        }
         finished = true
     }
 }

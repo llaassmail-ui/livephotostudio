@@ -25,10 +25,13 @@ private struct StudioLayer: Identifiable {
     }
 }
 
+@MainActor
 struct StudioEditorView: View {
     let videoURL: URL
     let title: String
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var livePreview = LivePreviewController()
+    @State private var sourcePlayhead = 0.0
     @State private var duration = 0.0
     @State private var renderSize = CGSize(width: 1080, height: 1920)
     @State private var sourceCover: UIImage?
@@ -39,7 +42,8 @@ struct StudioEditorView: View {
     @State private var muted = false
     @State private var layers: [StudioLayer] = []
     @State private var selected: UUID?
-    @State private var text = ""
+    @State private var textDraft = ""
+    @State private var editingLayer: UUID?
     @State private var textDialog = false
     @State private var photoItem: PhotosPickerItem?
     @State private var fileImporter = false
@@ -74,15 +78,39 @@ struct StudioEditorView: View {
                 canvas
                 Text(preview ? "合成预览：与导出完全相同的画面和时间轴" : "布局编辑：点选图层，单指拖动，双指缩放及旋转")
                     .font(.caption).foregroundStyle(.secondary)
-                if selected != nil {
-                    HStack {
-                        Button("删除所选图层", role: .destructive) { layers.removeAll { $0.id == selected }; selected = nil; invalidate() }
-                        Spacer()
-                        Button("取消选择") { selected = nil }
+                if let id = selected, let layer = layers.first(where: { $0.id == id }) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            if case .text = layer.content {
+                                Button("编辑文字") { commitEditing(target: id, current: layer) }
+                                    .buttonStyle(.bordered)
+                            }
+                            Button("删除", role: .destructive) {
+                                layers.removeAll { $0.id == id }
+                                selected = nil
+                                invalidate()
+                            }.buttonStyle(.bordered)
+                            Spacer()
+                            Button("取消选择") { selected = nil }.buttonStyle(.bordered)
+                        }
+                        // Dragging on a small canvas is fiddly, so every property also has a
+                        // precise control. This is the dependable path on a phone.
+                        Text("微调").font(.caption2).foregroundStyle(.secondary)
+                        layerSliders(id: id)
+                    }
+                    .padding(10)
+                    .background(Color.secondary.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                if layers.count > 1 {
+                    Menu("选择图层（共 \(layers.count) 个）") {
+                        ForEach(Array(layers.enumerated()), id: \.element.id) { index, item in
+                            Button("图层 \(index + 1)" + layerKind(item)) { selected = item.id }
+                        }
                     }
                 }
                 HStack {
-                    Button { text = ""; textDialog = true } label: { Label("文字", systemImage: "textformat") }
+                    Button { textDraft = ""; editingLayer = nil; textDialog = true } label: { Label("文字", systemImage: "textformat") }
                     PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
                         Label("图片/GIF", systemImage: "photo")
                     }
@@ -108,7 +136,8 @@ struct StudioEditorView: View {
         }
         .interactiveDismissDisabled(busy)
         .task { await loadMedia() }
-        .onDisappear { operation = UUID(); player?.pause(); cleanupPreview() }
+        .onDisappear { operation = UUID(); coverToken = UUID(); livePreview.clear(); player?.pause(); cleanupPreview() }
+        .onChange(of: livePreview.sourceTime) { _, value in sourcePlayhead = value }
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task {
@@ -132,10 +161,10 @@ struct StudioEditorView: View {
                 if (error as NSError).code != NSUserCancelledError { message = error.localizedDescription }
             }
         }
-        .alert("添加文字", isPresented: $textDialog) {
-            TextField("输入文字", text: $text)
-            Button("取消", role: .cancel) {}
-            Button("添加") { addText() }
+        .alert(editingLayer == nil ? "添加文字" : "编辑文字", isPresented: $textDialog) {
+            TextField("输入文字", text: $textDraft)
+            Button("取消", role: .cancel) { editingLayer = nil }
+            Button("确定") { applyTextDraft() }
         }
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("确定", role: .cancel) {}
@@ -150,9 +179,11 @@ struct StudioEditorView: View {
                 if preview, let player {
                     VideoPlayer(player: player)
                 } else {
-                    if let sourceCover { Image(uiImage: sourceCover).resizable().scaledToFit() }
+                    LivePreviewSurface(player: livePreview.player)
+                        .allowsHitTesting(false)
                     ForEach($layers) { $layer in
-                        StudioLayerView(layer: $layer, canvas: bounds, renderSize: renderSize, selected: selected == layer.id,
+                        StudioLayerView(layer: $layer, canvas: bounds, renderSize: renderSize,
+                                        playbackTime: max(0, (sourcePlayhead - start) / speed), selected: selected == layer.id,
                                         select: { selected = layer.id }, changed: { invalidate() })
                     }
                 }
@@ -179,16 +210,33 @@ struct StudioEditorView: View {
                 normalizeTiming()
                 refreshCover()
             }
-            Text(String(format: "源起点 %.2f 秒", start))
-            Slider(value: $start, in: 0...max(0.001, duration - 0.05), onEditingChanged: { editing in if !editing { refreshCover() } })
-                .onChange(of: start) { _, _ in normalizeTiming() }
-            Text(String(format: "源片段 %.2f 秒 → 输出 %.2f / 15 秒", length, outputDuration))
-            Slider(value: $length, in: min(0.05, maxLength)...maxLength, onEditingChanged: { editing in if !editing { refreshCover() } })
-                .onChange(of: length) { _, _ in normalizeTiming() }
-            Text(String(format: "封面位置：输出时间轴 %.2f 秒", still))
-            Slider(value: $still, in: 0...coverLimit, onEditingChanged: { editing in if !editing { refreshCover() } })
-                .onChange(of: still) { _, _ in invalidate() }
-            Toggle("静音", isOn: $muted).onChange(of: muted) { _, _ in invalidate() }
+            TimelineTrimView(videoURL: videoURL, totalDuration: duration,
+                             start: $start, length: $length, playhead: $sourcePlayhead,
+                             playbackSpeed: speed,
+                             onScrub: { seconds in livePreview.seek(seconds) },
+                             onTrimChanged: { normalizeTiming() })
+            HStack {
+                Button {
+                    player?.pause(); preview = false
+                    livePreview.toggle()
+                } label: {
+                    Label(livePreview.isPlaying ? "暂停" : "播放",
+                          systemImage: livePreview.isPlaying ? "pause.fill" : "play.fill")
+                }.buttonStyle(.bordered)
+                Spacer()
+                Button("将当前帧设为封面") {
+                    still = min(max(0, (sourcePlayhead - start) / speed), coverLimit)
+                    invalidate()
+                }.buttonStyle(.bordered)
+            }
+            Text(String(format: "输出 %.2f / 15 秒 · 封面 %.2f 秒", outputDuration, still))
+            if outputDuration > 3.2 {
+                Text("提示：iOS 实况照片通常只播放封面前后约 3 秒，超出部分可能不会播放。")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            Toggle("静音", isOn: $muted).onChange(of: muted) { _, _ in
+                invalidate(); updateLivePreview()
+            }
         }.font(.subheadline)
     }
 
@@ -203,7 +251,15 @@ struct StudioEditorView: View {
             let rect = CGRect(origin: .zero, size: natural).applying(transform)
             guard rect.width > 0, rect.height > 0 else { throw uiError("素材尺寸无效。") }
             renderSize = CGSize(width: abs(rect.width), height: abs(rect.height))
-            duration = assetDuration; length = min(assetDuration, 15); loading = false
+            duration = assetDuration
+            // iOS Live Photos are designed around ~3 seconds and only play a short window
+            // around the still frame, so a short default with a centred cover is what users
+            // actually see. Longer clips stay available but are labelled as partial playback.
+            length = min(assetDuration, 3)
+            loading = false
+            still = min(coverLimit, max(0, outputDuration / 2 - 1.0 / 60))
+            livePreview.configure(url: videoURL, start: start, length: length, speed: speed, muted: muted)
+            sourcePlayhead = start
             refreshCover()
         } catch { loading = false; message = error.localizedDescription }
     }
@@ -212,6 +268,11 @@ struct StudioEditorView: View {
         length = min(max(0.01, length), maxLength)
         still = min(still, coverLimit)
         invalidate()
+        updateLivePreview()
+    }
+    private func updateLivePreview() {
+        livePreview.update(start: start, length: length, speed: speed, muted: muted)
+        sourcePlayhead = livePreview.sourceTime
     }
     private func refreshCover() {
         // Capture the exact request this frame belongs to. Re-reading @State after the
@@ -234,12 +295,88 @@ struct StudioEditorView: View {
             sourceCover = image
         }
     }
-    private func addText() {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Applies the draft either to a new layer or to the layer being edited.
+    private func applyTextDraft() {
+        let value = textDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let id = editingLayer {
+            defer { editingLayer = nil }
+            guard let index = layers.firstIndex(where: { $0.id == id }),
+                  case .text(_, let font, let color) = layers[index].content else { return }
+            if value.isEmpty {
+                layers.remove(at: index)
+                selected = nil
+            } else {
+                layers[index].content = .text(String(value.prefix(160)), font: font, color: color)
+            }
+            invalidate()
+            return
+        }
         guard !value.isEmpty else { return }
         let font = UIFont.boldSystemFont(ofSize: renderSize.width * 0.055)
-        let layer = StudioLayer(content: .text(String(value.prefix(160)), font: font, color: .white), size: CGSize(width: 0.8, height: 0.22))
-        layers.append(layer); selected = layer.id; invalidate()
+        let layer = StudioLayer(content: .text(String(value.prefix(160)), font: font, color: .white),
+                                size: CGSize(width: 0.8, height: 0.22))
+        layers.append(layer)
+        selected = layer.id
+        invalidate()
+    }
+
+    private func commitEditing(target: UUID, current: StudioLayer) {
+        textDraft = layerText(current)
+        editingLayer = target
+        textDialog = true
+    }
+
+    private func layerText(_ layer: StudioLayer) -> String {
+        if case .text(let value, _, _) = layer.content { return value }
+        return ""
+    }
+
+    private func layerKind(_ layer: StudioLayer) -> String {
+        switch layer.content {
+        case .text: return "（文字）"
+        case .image: return "（图片）"
+        case .gif: return "（GIF）"
+        }
+    }
+
+    /// A fresh binding each call, so a reordered array cannot leave a stale index.
+    private func layerBinding(id: UUID) -> Binding<StudioLayer>? {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return nil }
+        return $layers[index]
+    }
+
+    @ViewBuilder private func layerSliders(id: UUID) -> some View {
+        if let binding = layerBinding(id: id) {
+            Group {
+                Slider(value: Binding(
+                    get: { Double(binding.wrappedValue.center.x) },
+                    set: { binding.wrappedValue.center.x = CGFloat($0); invalidate() }
+                ), in: 0...1) { Text("左右") }
+                Slider(value: Binding(
+                    get: { Double(binding.wrappedValue.center.y) },
+                    set: { binding.wrappedValue.center.y = CGFloat($0); invalidate() }
+                ), in: 0...1) { Text("上下") }
+                Slider(value: Binding(
+                    get: { Double(binding.wrappedValue.size.width) },
+                    set: { resizeLayer(binding, width: $0) }
+                ), in: 0.04...1.4) { Text("大小") }
+                Slider(value: Binding(
+                    get: { Double(binding.wrappedValue.rotation) },
+                    set: { binding.wrappedValue.rotation = CGFloat($0); invalidate() }
+                ), in: -Double.pi...Double.pi) { Text("旋转") }
+            }
+            .font(.caption)
+        }
+    }
+
+    /// Resizes proportionally so a layer never becomes degenerate.
+    private func resizeLayer(_ binding: Binding<StudioLayer>, width newWidth: Double) {
+        var size = binding.wrappedValue.size
+        let target = CGFloat(max(0.02, min(2, newWidth)))
+        let ratio = size.width > 0 ? target / size.width : 1
+        size = CGSize(width: target, height: max(0.02, size.height * ratio))
+        binding.wrappedValue.size = size
+        invalidate()
     }
     private func addImage(_ data: Data) throws {
         guard data.count <= 30_000_000, let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -275,7 +412,7 @@ struct StudioEditorView: View {
     }
     private func compose(save: Bool) {
         guard duration > 0, !busy else { return }
-        player?.pause(); selected = nil
+        livePreview.stop(); player?.pause(); selected = nil
         if composedRevision == revision, let composedURL, let composedCover {
             if save { saveResult(image: composedCover, url: composedURL, coverTime: composedCoverTime ?? still) }
             else { preview = true; player?.seek(to: .zero); player?.play() }
@@ -288,6 +425,7 @@ struct StudioEditorView: View {
         LivePhotoComposer.compose(videoURL: videoURL,
                                   timeRange: CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600), duration: CMTime(seconds: length, preferredTimescale: 600)),
                                   stillImageTime: still, muteAudio: muted, playbackSpeed: Float(speed), overlays: layers.map(\.overlay)) { result in
+            Task { @MainActor in
             guard operation == token else {
                 if case .success(let value) = result { try? FileManager.default.removeItem(at: value.videoURL) }
                 return
@@ -301,6 +439,7 @@ struct StudioEditorView: View {
                 if save { saveResult(image: value.image, url: value.videoURL, coverTime: value.coverTime) }
                 else { preview = true; player?.play() }
             case .failure(let error): message = error.localizedDescription
+            }
             }
         }
     }
@@ -317,10 +456,12 @@ struct StudioEditorView: View {
     private func uiError(_ text: String) -> Error { NSError(domain: "StudioEditor", code: 1, userInfo: [NSLocalizedDescriptionKey: text]) }
 }
 
+@MainActor
 private struct StudioLayerView: View {
     @Binding var layer: StudioLayer
     let canvas: CGSize
     let renderSize: CGSize
+    let playbackTime: Double
     let selected: Bool
     let select: () -> Void
     let changed: () -> Void
@@ -365,9 +506,7 @@ private struct StudioLayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         case .image(let image): Image(uiImage: image).resizable().scaledToFit()
         case .gif(let data):
-            if let source = CGImageSourceCreateWithData(data as CFData, nil), let first = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-                Image(uiImage: UIImage(cgImage: first)).resizable().scaledToFit()
-            }
+            AnimatedGIFPreview(data: data, playbackTime: playbackTime)
         }
     }
 }

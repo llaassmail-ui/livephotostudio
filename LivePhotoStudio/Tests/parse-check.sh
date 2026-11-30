@@ -17,7 +17,8 @@ fail=0
 for f in MediaTiming.swift GIFTiming.swift OverlayLayout.swift \
          TimingBounds.swift ComposedVideoPolicy.swift LivePhotoSaveOutcome.swift OverlayGeometry.swift OverlayTextMetrics.swift LivePhotoComposer.swift LivePhotoMetadataBuilder.swift \
          ContentView.swift LivePhotoEditorView.swift VideoToLiveView.swift \
-         ZLPhotoPickerWrapper.swift LivePhotoStudioApp.swift; do
+         ZLPhotoPickerWrapper.swift LivePhotoStudioApp.swift \
+         TimelineTrimView.swift LivePreviewController.swift AnimatedGIFPreview.swift; do
   printf '%-34s ' "$f"
   if swiftc -parse "$f" >/tmp/parse.log 2>&1; then
     echo PARSE_OK
