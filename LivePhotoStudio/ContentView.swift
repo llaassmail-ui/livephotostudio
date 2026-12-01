@@ -6,8 +6,11 @@ struct ContentView: View {
         let url: URL
         let isLivePhoto: Bool
     }
-    @State private var pickerMode: ZLPhotoPickerWrapper.PickMode = .videoOnly
-    @State private var showPicker = false
+    private struct PickerRequest: Identifiable {
+        let id = UUID()
+        let mode: ZLPhotoPickerWrapper.PickMode
+    }
+    @State private var pickerRequest: PickerRequest?
     @State private var imported: ImportedMedia?
     @State private var pending: ImportedMedia?
     @State private var message: String?
@@ -22,21 +25,23 @@ struct ContentView: View {
                 Text("添加文字、图片与 GIF；拖动、缩放、旋转图层。最终动态时长不超过 15 秒（包含倍速）。\n导入视频无需授权整个图库；导入实况照片或保存时，系统会请求相册访问。")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }.padding(28)
-            .sheet(isPresented: $showPicker, onDismiss: {
+            .sheet(item: $pickerRequest, onDismiss: {
                 if let pending {
                     // Replace the previous import only here, never on editor dismissal.
                     if let old = imported?.url, old != pending.url { try? FileManager.default.removeItem(at: old) }
                     imported = pending
                     self.pending = nil
                 }
-            }) {
-                ZLPhotoPickerWrapper(mode: pickerMode) { result in
+            }) { request in
+                ZLPhotoPickerWrapper(mode: request.mode) { result in
                     switch result {
-                    case .success(let url): if let url { pending = ImportedMedia(url: url, isLivePhoto: pickerMode == .livePhotoOnly) }
+                    case .success(let url):
+                        if let url { pending = ImportedMedia(url: url, isLivePhoto: request.mode == .livePhotoOnly) }
                     case .failure(let error): message = error.localizedDescription
                     }
-                    showPicker = false
+                    pickerRequest = nil
                 }
+                .id(request.id)
             }
             .fullScreenCover(item: $imported) { media in
                 NavigationStack {
@@ -65,20 +70,19 @@ struct ContentView: View {
     private func open(_ mode: ZLPhotoPickerWrapper.PickMode) {
         switch mode {
         case .videoOnly:
-            pickerMode = mode
-            showPicker = true
+            pickerRequest = PickerRequest(mode: mode)
             return
         case .livePhotoOnly:
             break
         }
-        // Ask for read access first: without it the picker cannot report the asset
-        // identifier and the first Live Photo import degrades to "video only".
+        // Authorize first, then present one immutable request containing its mode.
+        // Do not pair a Boolean sheet flag with a separately changing filter.
         ZLPhotoPickerWrapper.prepareLivePhotoAccess { granted in
-            pickerMode = mode
-            showPicker = true
-            if granted == false {
-                message = "未获得「照片」读取权限：实况照片第一次导入只能拿到视频。请到 设置 → 隐私与安全性 → 照片 允许本 App 访问后重试。"
+            guard granted else {
+                message = "读取实况照片需要照片访问权限，请在系统设置中允许本 App 访问，再重试。"
+                return
             }
+            pickerRequest = PickerRequest(mode: mode)
         }
     }
 }

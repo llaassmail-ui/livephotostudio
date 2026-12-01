@@ -21,6 +21,8 @@ private struct StudioLayer: Identifiable {
     var orbitRadius: CGFloat = 0
     var orbitTurns: Double = 1
     var trajectory: [TrajectoryPoint] = []
+    // Recording is an authoring action; playback requires this explicit opt-in.
+    var motionEnabled = false
     var overlay: OverlayLayerItem {
         let renderedContent: OverlayLayerItem.Content
         if case .text(let text, let font, let color) = content {
@@ -28,8 +30,8 @@ private struct StudioLayer: Identifiable {
         } else { renderedContent = content }
         return OverlayLayerItem(content: renderedContent, normalizedCenter: center,
                                 normalizedSize: size, rotation: rotation,
-                                arcSpan: arcSpan, orbitRadius: orbitRadius, orbitTurns: orbitTurns,
-                                trajectory: trajectory)
+                                arcSpan: arcSpan, orbitRadius: motionEnabled ? orbitRadius : 0, orbitTurns: orbitTurns,
+                                trajectory: motionEnabled ? trajectory : [])
     }
 }
 
@@ -487,7 +489,13 @@ struct StudioEditorView: View {
                     ), in: 0.3...3) { Text(String(format: "绕圈圈数 %.1f 圈 · 整段播放期间转几圈", binding.wrappedValue.orbitTurns)) }
                 }
                 Divider()
-                Toggle("拖拽成轨迹", isOn: $recordingTrajectory).font(.caption)
+                Toggle("启用运动效果", isOn: Binding(
+                    get: { binding.wrappedValue.motionEnabled },
+                    set: { binding.wrappedValue.motionEnabled = $0; invalidate() }
+                )).font(.caption)
+                Text("默认关闭：文字保持静止。开启才播放已设置的绕圈或轨迹；录制开关只负责记点。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Toggle("录制拖拽轨迹", isOn: $recordingTrajectory).font(.caption)
                 Text("开启后，把图层拖到新位置就会按当前播放位置记一个点；至少两个点才生效，轨迹优先于绕圈。")
                     .font(.caption2).foregroundStyle(.secondary)
                 Text("轨迹点 \(binding.wrappedValue.trajectory.count) 个")
@@ -691,7 +699,7 @@ private struct StudioLayerView: View {
     @State private var rotationOrigin: CGFloat?
     /// Orbit offset for the current playback frame, or zero when orbiting is off.
     private var orbit: (x: CGFloat, y: CGFloat) {
-        guard layer.orbitRadius > 0 else { return (0, 0) }
+        guard layer.motionEnabled, layer.orbitRadius > 0 else { return (0, 0) }
         let angle = OrbitMath.angle(at: playbackTime, duration: orbitDuration, turns: layer.orbitTurns)
         let offset = OrbitMath.orbitOffset(angle: angle,
                                            radiusX: Double(layer.orbitRadius),
@@ -700,6 +708,7 @@ private struct StudioLayerView: View {
     }
     /// Trajectory wins; otherwise static centre plus any orbit offset.
     private var resolvedCenter: CGPoint {
+        if recordingTrajectory || !layer.motionEnabled { return layer.center }
         if let point = TrajectoryPath.position(in: layer.trajectory, at: playbackTime, duration: orbitDuration) {
             return CGPoint(x: CGFloat(point.x), y: CGFloat(point.y))
         }
