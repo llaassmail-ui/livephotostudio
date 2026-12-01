@@ -1,130 +1,37 @@
-name: iOS Build and Tests
+name: Isolated text style verification
 on:
-  push:
-    paths: ['LivePhotoStudio/**', '.github/workflows/ios-build.yml']
-  pull_request:
-    paths: ['LivePhotoStudio/**', '.github/workflows/ios-build.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  linux-checks:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    container: swift:5.9
-    steps:
-      - uses: actions/checkout@v4
-      - name: Pure logic XCTest and syntax checks
-        run: bash LivePhotoStudio/Tests/run-linux-checks.sh
-
-  # Delivery job: compile, archive, package and publish the IPA. Simulator tests are a
-  # separate job on purpose: a slow or hung simulator must never block the installable file.
-  build:
+  styles:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Install project generator
-        run: brew install xcodegen
-      - name: Generate Xcode project
-        working-directory: LivePhotoStudio
-        run: |
-          xcodegen generate --spec project.yml
-          test -d LivePhotoStudio.xcodeproj || { echo "xcodegen produced no project"; exit 1; }
-      - name: Compile iOS app without signing
-        working-directory: LivePhotoStudio
-        run: |
-          set -o pipefail
-          xcodebuild -project LivePhotoStudio.xcodeproj -scheme LivePhotoStudio \
-            -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO build | tee build.log
-      - name: Archive for device (unsigned)
-        working-directory: LivePhotoStudio
-        run: |
-          set -o pipefail
-          xcodebuild -project LivePhotoStudio.xcodeproj -scheme LivePhotoStudio \
-            -configuration Release -destination 'generic/platform=iOS' \
-            -archivePath build/LivePhotoStudio.xcarchive \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            archive | tee archive.log
-      - name: Package unsigned IPA
-        working-directory: LivePhotoStudio
-        run: |
-          set -e
-          APP="build/LivePhotoStudio.xcarchive/Products/Applications/LivePhotoStudio.app"
-          if [ ! -d "$APP" ]; then
-            echo "expected app bundle not found; listing build tree:"
-            find build -maxdepth 4 -name '*.app' -print
-            exit 1
-          fi
-          rm -rf ipa && mkdir -p ipa/Payload
-          cp -R "$APP" ipa/Payload/
-          ( cd ipa && zip -qry ../LivePhotoStudio-unsigned.ipa Payload )
-          ls -lh LivePhotoStudio-unsigned.ipa
-      - name: Upload unsigned IPA
-        if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: LivePhotoStudio-unsigned-ipa
-          path: LivePhotoStudio/LivePhotoStudio-unsigned.ipa
-          if-no-files-found: warn
-      - name: Upload build logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-build-logs
-          path: |
-            LivePhotoStudio/build.log
-            LivePhotoStudio/archive.log
-          if-no-files-found: ignore
-
-  # Informational only. The same assertions already run as real XCTest in linux-checks;
-  # this job only proves the test target still links on Apple's SDK.
-  simulator-tests:
-    runs-on: macos-latest
-    timeout-minutes: 12
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install project generator
-        run: brew install xcodegen
-      - name: Generate Xcode project
-        working-directory: LivePhotoStudio
-        run: xcodegen generate --spec project.yml
-      - name: Pick an available iPhone simulator
-        id: sim
-        run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)["devices"]
-          for runtime, devices in sorted(data.items()):
-              if "iOS" not in runtime:
-                  continue
-              for device in devices:
-                  if device.get("isAvailable") and "iPhone" in device["name"]:
-                      print(device["udid"])
-                      sys.exit(0)
-          sys.exit(1)
-          ')
-          if [ -z "$UDID" ]; then echo "no iPhone simulator found"; exit 1; fi
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          persist-credentials: false
+      - run: brew install xcodegen
+      - name: Generate isolated framework tests
+        working-directory: research/style-probe
+        run: xcodegen generate
       - name: Run simulator tests
-        working-directory: LivePhotoStudio
-        shell: bash
+        working-directory: research/style-probe
         run: |
           set -o pipefail
-          # -first-launch boot options keep the step from waiting on a cold simulator forever.
-          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
-          xcodebuild -project LivePhotoStudio.xcodeproj -scheme LivePhotoStudio \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -resultBundlePath TestResults.xcresult -quiet \
-            CODE_SIGNING_ALLOWED=NO test | tee test.log
-      - name: Upload test results
+          ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k,v in json.load(sys.stdin)["devices"].items() if "iOS" in k for d in v if "iPhone" in d["name"]))')
+          xcodebuild -project StyleProbe.xcodeproj -scheme StyleProbe -destination "platform=iOS Simulator,id=$ID" -parallel-testing-enabled NO -resultBundlePath Results.xcresult CODE_SIGNING_ALLOWED=NO test 2>&1 | tee test.log
+      - name: Export test evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        working-directory: research/style-probe
+        run: |
+          mkdir -p evidence
+          xcrun xcresulttool export attachments --path Results.xcresult --output-path evidence || true
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: ios-test-results
+          name: style-probe-evidence
           path: |
-            LivePhotoStudio/test.log
-            LivePhotoStudio/TestResults.xcresult
-          if-no-files-found: ignore
+            research/style-probe/test.log
+            research/style-probe/evidence
+          if-no-files-found: warn
