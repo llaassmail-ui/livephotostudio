@@ -53,12 +53,16 @@ final class VideoRoundTripTests: XCTestCase {
             }
             // Orientation and alpha are exact facts about the buffer, so they are hard
             // assertions. Only the colour magnitude is a measured quantity.
-            let corners = [(40, 40, "top-left", 0), (680, 40, "top-right", 1), (40, 320, "bottom-left", 2), (680, 320, "bottom-right", 3)]
-            for (x, y, name, channel) in corners {
+            // Markers: red, green, blue, yellow (red+green). Each lists its dominant channels.
+            let corners: [(Int, Int, String, [Int])] = [(40, 40, "top-left", [0]), (680, 40, "top-right", [1]),
+                                                        (40, 320, "bottom-left", [2]), (680, 320, "bottom-right", [0, 1])]
+            for (x, y, name, dominant) in corners {
                 let pixel = bgra(x, y)
                 XCTAssertEqual(pixel[3], 255, "\(name) must be opaque")
-                let others = (0..<3).filter { $0 != channel }.map { Int(pixel[$0]) }
-                XCTAssertGreaterThan(Int(pixel[channel]), others.max()! + 64, "\(name) must be dominated by its own channel")
+                let others = (0..<3).filter { !dominant.contains($0) }.map { Int(pixel[$0]) }
+                for channel in dominant {
+                    XCTAssertGreaterThan(Int(pixel[channel]), others.max()! + 64, "\(name) must be dominated by channel \(channel)")
+                }
             }
             var alphas: [Int] = []
             for y in stride(from: 0, to: height, by: 23) {
