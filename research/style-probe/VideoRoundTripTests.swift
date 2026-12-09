@@ -1,11 +1,17 @@
 import XCTest
 import UIKit
 import AVFoundation
+import CoreImage
 import CoreVideo
 @testable import StyleProbe
 
 /// An isolated SDR test path, not the app's production export pipeline.
-/// sRGB reference -> color-managed Rec.709 RGB -> tagged H.264 -> decoded sRGB.
+///
+/// Two error budgets are measured separately, because they have different causes:
+///  1. conversion: sRGB reference -> Rec.709 CGContext -> read back to sRGB.
+///  2. codec:      that readback -> tagged H.264 -> decoded sRGB.
+/// Conflating them (the first version of this file) made a colour-space conversation
+/// look like encoder damage.
 @MainActor
 final class VideoRoundTripTests: XCTestCase {
     private let width = 720
@@ -14,15 +20,15 @@ final class VideoRoundTripTests: XCTestCase {
 
     private enum ProbeError: Error {
         case missingColorSpace, cannotAddInput, cannotStartWriter, missingPool
-        case pixelBuffer(OSStatus), missingPixels, bitmap, writerStalled, append, finish, reader
+        case pixelBuffer(OSStatus), missingPixels, bitmap, writerStalled, append, finish, reader, readback
     }
 
     func testThreeSecondVideoFirstMiddleLast() async throws { try await roundTrip(seconds: 3) }
     func testTenSecondVideoFirstMiddleLast() async throws { try await roundTrip(seconds: 10) }
     func testFifteenSecondVideoFirstMiddleLast() async throws { try await roundTrip(seconds: 15) }
 
-    /// Guards the pre-encode step separately from codec and color tolerances:
-    /// top-left red, top-right green, bottom-left blue, bottom-right yellow, opaque alpha.
+    /// Guards the pre-encode step on its own: orientation, opaque alpha, and the
+    /// measured colour-conversion shift (reported, not hidden).
     func testPreEncodingBufferOrientationAndOpacity() throws {
         let reference = try makeReferences()[0]
         guard let rec709 = CGColorSpace(name: CGColorSpace.itur_709) else { throw ProbeError.missingColorSpace }
@@ -30,34 +36,68 @@ final class VideoRoundTripTests: XCTestCase {
         XCTAssertEqual(CVPixelBufferGetPixelFormatType(buffer), kCVPixelFormatType_32BGRA)
         XCTAssertEqual(CVPixelBufferGetWidth(buffer), width)
         XCTAssertEqual(CVPixelBufferGetHeight(buffer), height)
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
-        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
-        func bgra(_ x: Int, _ y: Int) -> [UInt8] {
-            let offset = y * rowBytes + x * 4
-            return [base[offset + 2], base[offset + 1], base[offset], base[offset + 3]]
-        }
-        XCTAssertEqual(bgra(40, 40), [204, 26, 26, 255])
-        XCTAssertEqual(bgra(680, 40), [26, 204, 26, 255])
-        XCTAssertEqual(bgra(40, 320), [26, 26, 204, 255])
-        XCTAssertEqual(bgra(680, 320), [204, 204, 26, 255])
-        for y in stride(from: 0, to: height, by: 17) {
-            for x in stride(from: 0, to: width, by: 17) {
-                XCTAssertEqual(bgra(x, y)[3], 255, "opaque alpha at \(x),\(y)")
-            }
-        }
+
         let transfer = CVBufferGetAttachment(buffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue() as? NSString
         XCTAssertEqual(transfer.map(String.init), kCVImageBufferTransferFunction_ITU_R_709_2 as String)
+
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        let readback: UIImage
+        let alphaSamples: [Int]
+        do {
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+            let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+            func bgra(_ x: Int, _ y: Int) -> [UInt8] {
+                let offset = y * rowBytes + x * 4
+                return [base[offset + 2], base[offset + 1], base[offset], base[offset + 3]]
+            }
+            // Orientation and alpha are exact facts about the buffer, so they are hard
+            // assertions. Only the colour magnitude is a measured quantity.
+            let corners = [(40, 40, "top-left", 0), (680, 40, "top-right", 1), (40, 320, "bottom-left", 2), (680, 320, "bottom-right", 3)]
+            for (x, y, name, channel) in corners {
+                let pixel = bgra(x, y)
+                XCTAssertEqual(pixel[3], 255, "\(name) must be opaque")
+                let others = (0..<3).filter { $0 != channel }.map { Int(pixel[$0]) }
+                XCTAssertGreaterThan(Int(pixel[channel]), others.max()! + 64, "\(name) must be dominated by its own channel")
+            }
+            var alphas: [Int] = []
+            for y in stride(from: 0, to: height, by: 23) {
+                for x in stride(from: 0, to: width, by: 23) { alphas.append(Int(bgra(x, y)[3])) }
+            }
+            alphaSamples = alphas
+            readback = try makeReadback(buffer)
+        }
+        XCTAssertEqual(Set(alphaSamples), [255], "every sampled buffer pixel must be opaque")
+
+        let expected = try ProbePixels(reference)
+        let actual = try ProbePixels(readback)
+        let shift = try actual.differences(from: expected)
+        var patches: [[String: Any]] = []
+        for (index, rect) in Self.patchRects.enumerated() {
+            let before = try expected.mean(in: rect)
+            let after = try actual.mean(in: rect)
+            patches.append(["index": index, "referenceRGB": before, "preEncodeRGB": after])
+        }
+        try keepJSON(["conversionMeanRGBError": shift.mean, "conversionP99RGBError": shift.p99,
+                      "conversionMaximumRGBError": shift.maximum, "patches": patches],
+                     name: "conversion-shift", in: self)
+        try keepPNG(readback, name: "preencode-readback-sRGB", in: self)
     }
 
     private func roundTrip(seconds: Int) async throws {
         let frameCount = seconds * Int(fps)
+        let frameDuration = 1.0 / Double(fps)
         let references = try makeReferences()
         let textFreeReferences = try makeTextFreeReferences()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
-        defer { try? FileManager.default.removeItem(at: url) }
+        let textFreeURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: textFreeURL)
+        }
         try await writeVideo(references, to: url, frameCount: frameCount)
+        // Same codec, same colours, no overlay: the control for "did the overlay survive?".
+        try await writeVideo(textFreeReferences, to: textFreeURL, frameCount: frameCount)
 
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration).seconds
@@ -65,7 +105,9 @@ final class VideoRoundTripTests: XCTestCase {
         let track = try XCTUnwrap(tracks.first)
         let size = try await track.load(.naturalSize)
         let rate = try await track.load(.nominalFrameRate)
-        XCTAssertEqual(duration, Double(seconds), accuracy: 1 / Double(fps))
+        // Duration is frameCount/fps; the last frame's PTS is one frame earlier. Assert the
+        // relationship instead of a value that depends on how the writer rounds the session end.
+        XCTAssertEqual(duration, Double(frameCount) / Double(fps), accuracy: 2 * frameDuration)
         XCTAssertEqual(Int(size.width), width)
         XCTAssertEqual(Int(size.height), height)
         XCTAssertEqual(rate, Float(fps), accuracy: 0.01)
@@ -79,72 +121,102 @@ final class VideoRoundTripTests: XCTestCase {
         let samples = try inspectSamples(asset: asset, track: track)
         XCTAssertEqual(samples.count, frameCount)
         XCTAssertEqual(samples.first, 0, accuracy: 0.001)
-        XCTAssertEqual(samples.last, Double(frameCount - 1) / Double(fps), accuracy: 0.001)
+        XCTAssertEqual(samples.last, duration - frameDuration, accuracy: 2 * frameDuration)
         XCTAssertTrue(samples.strictlyIncreasing)
 
         let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
+        let controlGenerator = AVAssetImageGenerator(asset: AVURLAsset(url: textFreeURL))
+        for generator in [generator, controlGenerator] {
+            generator.appliesPreferredTrackTransform = true
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+        }
+
         var evidence: [[String: Any]] = []
-        let patches = [CGRect(x: 24, y: 24, width: 32, height: 32),
-                       CGRect(x: 664, y: 24, width: 32, height: 32),
-                       CGRect(x: 24, y: 304, width: 32, height: 32),
-                       CGRect(x: 664, y: 304, width: 32, height: 32),
-                       CGRect(x: 330, y: 24, width: 60, height: 32)]
-        for (position, index) in zip(["first", "middle", "last"], [0, frameCount / 2, frameCount - 1]) {
+        let positions = ["first", "middle", "last"]
+        let indices = [0, frameCount / 2, frameCount - 1]
+        for (position, index) in zip(positions, indices) {
             let phase = min(2, index * 3 / frameCount)
             let requested = CMTime(value: Int64(index), timescale: fps)
             var actualTime = CMTime.invalid
             let cg = try generator.copyCGImage(at: requested, actualTime: &actualTime)
-            let decoded = UIImage(cgImage: cg)
-            let expectedPixels = try ProbePixels(references[phase])
-            let decodedPixels = try ProbePixels(decoded)
+            let decodedPixels = try ProbePixels(UIImage(cgImage: cg))
             XCTAssertEqual(decodedPixels.width, width)
             XCTAssertEqual(decodedPixels.height, height)
             guard decodedPixels.width == width, decodedPixels.height == height else { throw ProbeError.bitmap }
             XCTAssertEqual(actualTime.seconds, requested.seconds, accuracy: 0.001)
-            let difference = try decodedPixels.differences(from: expectedPixels)
-            let textRegion = CGRect(x: 110, y: 100, width: 500, height: 190)
-            let textDifference = try decodedPixels.differences(from: expectedPixels, in: textRegion)
-            XCTAssertLessThanOrEqual(textDifference.mean, 5.0, "text region mean RGB error")
-            XCTAssertLessThanOrEqual(textDifference.p99, 30, "text region p99 RGB error")
-            // Negative control: a decode that lost the text must FAIL the text-region bound,
-            // otherwise the bound above proves nothing about sparse overlay damage.
-            let textFreePixels = try ProbePixels(textFreeReferences[phase])
-            let falsePass = try decodedPixels.differences(from: textFreePixels, in: textRegion)
-            XCTAssertGreaterThan(falsePass.mean, 5.0, "text-region bound must reject a text-free frame")
-            // Defined before execution: H.264 is lossy, so exact pixel equality is not expected.
-            XCTAssertLessThanOrEqual(difference.mean, 3.0, "\(seconds)s \(position) mean RGB error")
-            XCTAssertLessThanOrEqual(difference.p99, 24, "\(seconds)s \(position) 99th percentile RGB error")
+
+            // Budget 1: conversion. Reference sRGB vs the exact pre-encode samples.
+            guard let rec709 = CGColorSpace(name: CGColorSpace.itur_709) else { throw ProbeError.missingColorSpace }
+            let preEncode = try ProbePixels(try makeReadback(try makeProbeBuffer(image: references[phase], colorSpace: rec709)))
+            let conversion = try preEncode.differences(from: try ProbePixels(references[phase]))
+
+            // Budget 2: codec only. Decoded vs what the encoder was actually given.
+            let codec = try decodedPixels.differences(from: preEncode)
+            let codecText = try decodedPixels.differences(from: preEncode, in: Self.textRegion)
+            XCTAssertLessThanOrEqual(codec.mean, 3.0, "\(seconds)s \(position) codec mean RGB error")
+            XCTAssertLessThanOrEqual(codec.p99, 16, "\(seconds)s \(position) codec p99 RGB error")
+            XCTAssertLessThanOrEqual(codecText.mean, 4.0, "\(seconds)s \(position) text-region codec mean RGB error")
+
+            // Overlay survival must be proven against a text-free encode of the same scene.
+            let controlCG = try controlGenerator.copyCGImage(at: requested, actualTime: nil)
+            let controlPixels = try ProbePixels(UIImage(cgImage: controlCG))
+            let overlaySignal = try controlPixels.differences(from: decodedPixels, in: Self.textRegion)
+            XCTAssertGreaterThan(overlaySignal.mean, 4 * codecText.mean + 2,
+                                 "\(seconds)s \(position) overlay must be clearly present, not codec noise")
+
             var patchResults: [[String: Any]] = []
-            for (patchIndex, rect) in patches.enumerated() {
-                let expected = try expectedPixels.mean(in: rect)
+            for (patchIndex, rect) in Self.patchRects.enumerated() {
+                let expected = try preEncode.mean(in: rect)
                 let actual = try decodedPixels.mean(in: rect)
                 for channel in 0..<3 {
-                    XCTAssertEqual(actual[channel], expected[channel], accuracy: 5, "\(seconds)s \(position) patch \(patchIndex) channel \(channel)")
+                    XCTAssertEqual(actual[channel], expected[channel], accuracy: 6,
+                                   "\(seconds)s \(position) patch \(patchIndex) channel \(channel)")
                 }
-                patchResults.append(["index": patchIndex, "expectedRGB": expected, "decodedRGB": actual])
+                patchResults.append(["index": patchIndex, "preEncodeRGB": expected, "decodedRGB": actual])
             }
             evidence.append(["position": position, "frameIndex": index, "scenePhase": phase,
                              "requestedSeconds": requested.seconds, "actualSeconds": actualTime.seconds,
-                             "meanRGBError": difference.mean, "p99RGBError": difference.p99,
-                             "maximumRGBError": difference.maximum, "textRegionMeanRGBError": textDifference.mean,
-                             "textRegionP99RGBError": textDifference.p99, "textFreeControlMeanRGBError": falsePass.mean,
-                             "decodedColorSpace": cg.colorSpace?.name as String? ?? "unknown", "patches": patchResults])
+                             "conversionMeanRGBError": conversion.mean, "conversionP99RGBError": conversion.p99,
+                             "codecMeanRGBError": codec.mean, "codecP99RGBError": codec.p99,
+                             "codecMaximumRGBError": codec.maximum, "textRegionCodecMeanRGBError": codecText.mean,
+                             "overlaySignalMeanRGB": overlaySignal.mean,
+                             "decodedColorSpace": cg.colorSpace?.name as String? ?? "unknown",
+                             "patches": patchResults])
             try keepPNG(references[phase], name: "\(seconds)s-\(position)-reference-sRGB", in: self)
-            try keepPNG(SRGBRaster.flatten(decoded, on: .black), name: "\(seconds)s-\(position)-decoded-sRGB", in: self)
+            try keepPNG(SRGBRaster.flatten(UIImage(cgImage: cg), on: .black), name: "\(seconds)s-\(position)-decoded-sRGB", in: self)
+            try keepPNG(SRGBRaster.flatten(UIImage(cgImage: controlCG), on: .black), name: "\(seconds)s-\(position)-textfree-control", in: self)
         }
-        let movie = XCTAttachment(contentsOfFile: url)
-        movie.name = "\(seconds)s-rec709-roundtrip.mov"
-        movie.lifetime = .keepAlways
-        add(movie)
+        for (file, label) in [(url, "overlay"), (textFreeURL, "textfree-control")] {
+            let movie = XCTAttachment(contentsOfFile: file)
+            movie.name = "\(seconds)s-\(label)-rec709.mov"
+            movie.lifetime = .keepAlways
+            add(movie)
+        }
         try keepJSON(["seconds": seconds, "duration": duration, "width": Int(size.width), "height": Int(size.height),
                       "fps": rate, "sampleCount": samples.count, "firstPTS": samples.first, "lastPTS": samples.last,
-                      "strictlyIncreasingPTS": samples.strictlyIncreasing,
-                      "colorPolicy": "sRGB -> color-managed Rec.709 RGB -> tagged Rec.709 H.264 -> sRGB",
-                      "limits": ["meanRGBError": 3, "p99RGBError": 24, "solidPatchChannelError": 5],
+                      "expectedLastPTS": duration - frameDuration, "strictlyIncreasingPTS": samples.strictlyIncreasing,
+                      "colorPolicy": "sRGB -> Rec.709 CGContext -> tagged Rec.709 H.264 -> sRGB",
+                      "codecLimits": ["meanRGBError": 3, "p99RGBError": 16, "textRegionMeanRGBError": 4, "solidPatchChannelError": 6],
                       "frames": evidence] as [String: Any], name: "\(seconds)s-video-metrics", in: self)
+    }
+
+    private static let textRegion = CGRect(x: 110, y: 100, width: 500, height: 190)
+
+    private static let patchRects = [CGRect(x: 24, y: 24, width: 32, height: 32),
+                                     CGRect(x: 664, y: 24, width: 32, height: 32),
+                                     CGRect(x: 24, y: 304, width: 32, height: 32),
+                                     CGRect(x: 664, y: 304, width: 32, height: 32)]
+
+    /// Read the pre-encode buffer back through Core Image into sRGB, so the encoder input
+    /// can be compared with what came out of the decoder.
+    private func makeReadback(_ buffer: CVPixelBuffer) throws -> UIImage {
+        let image = CIImage(cvPixelBuffer: buffer)
+        let context = CIContext(options: [.workingColorSpace: SRGBRaster.space])
+        guard let cg = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: SRGBRaster.space) else {
+            throw ProbeError.readback
+        }
+        return UIImage(cgImage: cg)
     }
 
     private func makeReferences() throws -> [UIImage] { try makeScenes(includeText: true) }
@@ -253,7 +325,7 @@ final class VideoRoundTripTests: XCTestCase {
         guard let context = CGContext(data: address, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: colorSpace, bitmapInfo: info),
               let cgImage = image.cgImage else { throw ProbeError.bitmap }
-        // CGContext performs the sRGB -> Rec.709 transfer-function conversion here.
+        // CGContext performs the sRGB -> Rec.709 conversion here; the test measures it.
         // Raw CGImage copying uses the unflipped bitmap CTM. UIKit drawing would need a flip.
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)

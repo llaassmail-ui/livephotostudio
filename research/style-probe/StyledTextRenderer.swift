@@ -191,8 +191,11 @@ final class StyledTextRenderer {
 
             context.saveGState()
             if style.shadow.a > 0 {
-                context.setShadow(offset: CGSize(width: style.shadowX, height: style.shadowY),
-                                  blur: CGFloat(style.shadowBlur), color: style.shadow.cgColor)
+                // Measured on the iOS simulator (run 48245136108): CGContext shadow offset and blur
+                // are NOT transformed by the CTM. Scale them explicitly, otherwise 360/720 renders
+                // differ. The bitmap is flipped to UIKit coordinates, so +shadowY (down) needs -y.
+                context.setShadow(offset: CGSize(width: CGFloat(style.shadowX) * scale, height: -CGFloat(style.shadowY) * scale),
+                                  blur: CGFloat(style.shadowBlur) * scale, color: style.shadow.cgColor)
             }
             // One shadow for the complete text, not one shadow per drawing pass.
             context.beginTransparencyLayer(auxiliaryInfo: nil)
