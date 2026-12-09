@@ -111,7 +111,7 @@ final class VideoRoundTripTests: XCTestCase {
         let rate = try await track.load(.nominalFrameRate)
         // Duration is frameCount/fps; the last frame's PTS is one frame earlier. Assert the
         // relationship instead of a value that depends on how the writer rounds the session end.
-        XCTAssertEqual(duration, Double(frameCount) / Double(fps), accuracy: 2 * frameDuration)
+        XCTAssertEqual(duration, Double(frameCount) / Double(fps), accuracy: 0.001)
         XCTAssertEqual(Int(size.width), width)
         XCTAssertEqual(Int(size.height), height)
         XCTAssertEqual(rate, Float(fps), accuracy: 0.01)
@@ -125,7 +125,7 @@ final class VideoRoundTripTests: XCTestCase {
         let samples = try inspectSamples(asset: asset, track: track)
         XCTAssertEqual(samples.count, frameCount)
         XCTAssertEqual(samples.first, 0, accuracy: 0.001)
-        XCTAssertEqual(samples.last, duration - frameDuration, accuracy: 2 * frameDuration)
+        XCTAssertEqual(samples.last, Double(frameCount - 1) / Double(fps), accuracy: 0.001)
         XCTAssertTrue(samples.strictlyIncreasing)
 
         let generator = AVAssetImageGenerator(asset: asset)
@@ -345,6 +345,9 @@ final class VideoRoundTripTests: XCTestCase {
         guard reader.startReading() else { throw reader.error ?? ProbeError.reader }
         var count = 0; var first = Double.nan; var last = -Double.infinity; var increasing = true
         while let sample = output.copyNextSampleBuffer() {
+            // Run 48248886632 showed a trailing zero-sample marker buffer stamped at the track end.
+            // It is not a frame, so it must not count as the last presentation time.
+            guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
             let seconds = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             if count == 0 { first = seconds } else if seconds <= last { increasing = false }
             last = seconds
