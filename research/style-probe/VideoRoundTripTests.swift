@@ -71,7 +71,7 @@ final class VideoRoundTripTests: XCTestCase {
         XCTAssertEqual(rate, Float(fps), accuracy: 0.01)
         let formatDescriptions = try await track.load(.formatDescriptions)
         let format = try XCTUnwrap(formatDescriptions.first)
-        let extensions = CMFormatDescriptionGetExtensions(format) as NSDictionary
+        let extensions = try XCTUnwrap(CMFormatDescriptionGetExtensions(format)) as NSDictionary
         XCTAssertEqual(extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String, kCVImageBufferColorPrimaries_ITU_R_709_2 as String)
         XCTAssertEqual(extensions[kCMFormatDescriptionExtension_TransferFunction] as? String, kCVImageBufferTransferFunction_ITU_R_709_2 as String)
         XCTAssertEqual(extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String, kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
