@@ -57,8 +57,10 @@ final class VideoRoundTripTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: url) }
             try await writeVideo([chart, chart, chart], to: url, frameCount: 30, policy: policy)
             let asset = AVURLAsset(url: url)
-            let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
-            let format = try XCTUnwrap(try await track.load(.formatDescriptions).first)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let formats = try await track.load(.formatDescriptions)
+            let format = try XCTUnwrap(formats.first)
             let extensions = try XCTUnwrap(CMFormatDescriptionGetExtensions(format)) as NSDictionary
             let generator = AVAssetImageGenerator(asset: asset)
             generator.requestedTimeToleranceBefore = .zero
