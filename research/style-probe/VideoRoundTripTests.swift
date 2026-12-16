@@ -195,9 +195,10 @@ final class VideoRoundTripTests: XCTestCase {
         let textFreeURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
         // AVAssetImageGenerator may retain the file briefly after frame extraction.
         // Use unique temp names and let the OS clean these up after XCTest exits.
-        try await writeVideo(references, to: url, frameCount: frameCount)
+        let selectedPolicy: SDRColorPolicy = .matched709
+        try await writeVideo(references, to: url, frameCount: frameCount, policy: selectedPolicy)
         // Same codec, same colours, no overlay: the control for "did the overlay survive?".
-        try await writeVideo(textFreeReferences, to: textFreeURL, frameCount: frameCount)
+        try await writeVideo(textFreeReferences, to: textFreeURL, frameCount: frameCount, policy: selectedPolicy)
 
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration).seconds
@@ -215,7 +216,7 @@ final class VideoRoundTripTests: XCTestCase {
         let format = try XCTUnwrap(formatDescriptions.first)
         let extensions = try XCTUnwrap(CMFormatDescriptionGetExtensions(format)) as NSDictionary
         XCTAssertEqual(extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String, kCVImageBufferColorPrimaries_ITU_R_709_2 as String)
-        XCTAssertEqual(extensions[kCMFormatDescriptionExtension_TransferFunction] as? String, kCVImageBufferTransferFunction_ITU_R_709_2 as String)
+        XCTAssertEqual(extensions[kCMFormatDescriptionExtension_TransferFunction] as? String, selectedPolicy.cvTransfer as String)
         XCTAssertEqual(extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String, kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
 
         let samples = try inspectSamples(asset: asset, track: track)
@@ -247,9 +248,19 @@ final class VideoRoundTripTests: XCTestCase {
             XCTAssertEqual(actualTime.seconds, requested.seconds, accuracy: 0.001)
 
             // Budget 1: conversion. Reference sRGB vs the exact pre-encode samples.
-            guard let rec709 = CGColorSpace(name: CGColorSpace.itur_709) else { throw ProbeError.missingColorSpace }
-            let preEncode = try ProbePixels(try makeReadback(try makeProbeBuffer(image: references[phase], colorSpace: rec709)))
-            let conversion = try preEncode.differences(from: try ProbePixels(references[phase]))
+            let rec709 = try selectedPolicy.drawingSpace()
+            let preBuffer = try makeProbeBuffer(image: references[phase], colorSpace: rec709)
+            selectedPolicy.attach(to: preBuffer)
+            let preEncode = try ProbePixels(try makeReadback(preBuffer))
+            let sourcePixels = try ProbePixels(references[phase])
+            let conversion = try preEncode.differences(from: sourcePixels)
+            // The selected policy must not add a systematic color shift before the codec.
+            XCTAssertLessThanOrEqual(conversion.mean, 1.0, "\(seconds)s \(position) source-to-pre-encode mean RGB error")
+            XCTAssertLessThanOrEqual(conversion.p99, 3, "\(seconds)s \(position) source-to-pre-encode p99 RGB error")
+            // User-visible end-to-end result: source image versus decoded movie frame.
+            let endToEnd = try decodedPixels.differences(from: sourcePixels)
+            XCTAssertLessThanOrEqual(endToEnd.mean, 3.0, "\(seconds)s \(position) source-to-decoded mean RGB error")
+            XCTAssertLessThanOrEqual(endToEnd.p99, 16, "\(seconds)s \(position) source-to-decoded p99 RGB error")
 
             // Budget 2: codec only. Decoded vs what the encoder was actually given.
             let codec = try decodedPixels.differences(from: preEncode)
@@ -280,6 +291,8 @@ final class VideoRoundTripTests: XCTestCase {
                              "conversionMeanRGBError": conversion.mean, "conversionP99RGBError": conversion.p99,
                              "codecMeanRGBError": codec.mean, "codecP99RGBError": codec.p99,
                              "codecMaximumRGBError": codec.maximum, "textRegionCodecMeanRGBError": codecText.mean,
+                             "sourceToDecodedMeanRGBError": endToEnd.mean, "sourceToDecodedP99RGBError": endToEnd.p99,
+                             "sourceToDecodedMaximumRGBError": endToEnd.maximum,
                              "overlaySignalMeanRGB": overlaySignal.mean,
                              "decodedColorSpace": cg.colorSpace?.name as String? ?? "unknown",
                              "patches": patchResults])
@@ -289,15 +302,18 @@ final class VideoRoundTripTests: XCTestCase {
         }
         for (file, label) in [(url, "overlay"), (textFreeURL, "textfree-control")] {
             let movie = XCTAttachment(contentsOfFile: file)
-            movie.name = "\(seconds)s-\(label)-rec709.mov"
+            movie.name = "\(seconds)s-\(label)-\(selectedPolicy.rawValue).mov"
             movie.lifetime = .keepAlways
             add(movie)
         }
         try keepJSON(["seconds": seconds, "duration": duration, "width": Int(size.width), "height": Int(size.height),
                       "fps": rate, "sampleCount": samples.count, "firstPTS": samples.first, "lastPTS": samples.last,
                       "expectedLastPTS": duration - frameDuration, "strictlyIncreasingPTS": samples.strictlyIncreasing,
-                      "colorPolicy": "sRGB -> Rec.709 CGContext -> tagged Rec.709 H.264 -> sRGB",
+                      "colorPolicy": selectedPolicy.rawValue,
+                      "colorPolicyDescription": "sRGB source -> CVImageBuffer attachment-derived 709 CGContext -> tagged 709 H.264 -> sRGB",
                       "codecLimits": ["meanRGBError": 3, "p99RGBError": 16, "textRegionMeanRGBError": 4, "solidPatchChannelError": 6],
+                      "sourceLimits": ["preEncodeMeanRGBError": 1, "preEncodeP99RGBError": 3,
+                                       "decodedMeanRGBError": 3, "decodedP99RGBError": 16],
                       "frames": evidence] as [String: Any], name: "\(seconds)s-video-metrics", in: self)
     }
 
