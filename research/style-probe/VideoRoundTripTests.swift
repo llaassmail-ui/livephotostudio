@@ -193,10 +193,8 @@ final class VideoRoundTripTests: XCTestCase {
         let textFreeReferences = try makeTextFreeReferences()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
         let textFreeURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
-        defer {
-            try? FileManager.default.removeItem(at: url)
-            try? FileManager.default.removeItem(at: textFreeURL)
-        }
+        // AVAssetImageGenerator may retain the file briefly after frame extraction.
+        // Use unique temp names and let the OS clean these up after XCTest exits.
         try await writeVideo(references, to: url, frameCount: frameCount)
         // Same codec, same colours, no overlay: the control for "did the overlay survive?".
         try await writeVideo(textFreeReferences, to: textFreeURL, frameCount: frameCount)
