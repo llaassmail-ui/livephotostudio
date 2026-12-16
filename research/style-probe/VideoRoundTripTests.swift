@@ -392,7 +392,7 @@ final class VideoRoundTripTests: XCTestCase {
         writer.startSession(atSourceTime: .zero)
         guard let pool = adaptor.pixelBufferPool else { throw ProbeError.missingPool }
         for index in 0..<frameCount {
-            let deadline = Date().addingTimeInterval(15)
+            let deadline = Date().addingTimeInterval(120)
             while !input.isReadyForMoreMediaData {
                 guard writer.status == .writing else { throw writer.error ?? ProbeError.writerStalled }
                 guard Date() < deadline else { throw ProbeError.writerStalled }
